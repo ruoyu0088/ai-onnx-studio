@@ -559,7 +559,7 @@ class SvgOutput(OutputWidget):
             placeholder="暂无有效 SVG 矢量预览",
         )
 
-    def _rerender_svg(self, size: int = 640) -> None:
+    def _rerender_svg(self, size: int = 2048) -> None:
         self._render_err = ""
         self._rgba_raw = None
         if not self._svg.strip():
@@ -598,7 +598,8 @@ class SvgOutput(OutputWidget):
         if self._white_bg:
             bg = np.full((h, w, 3), 255.0, dtype=np.float32)
         else:
-            bg = _make_checkerboard_rgba(w, h)[:, :, :3].astype(np.float32)
+            cell = max(16, min(48, max(h, w) // 40))
+            bg = _make_checkerboard_rgba(w, h, cell=cell)[:, :, :3].astype(np.float32)
         comp = np.clip(fg * alpha + bg * (1.0 - alpha), 0, 255).astype(np.uint8)
         out = np.concatenate([comp, np.full((h, w, 1), 255, dtype=np.uint8)], axis=2)
         self._canvas.set_array(out)
@@ -607,7 +608,7 @@ class SvgOutput(OutputWidget):
         self._svg = "" if data is None else str(data)
         self._has_data = bool(self._svg.strip())
         self._status = f"{len(self._svg):,} 字符" if self._has_data else ""
-        self._rerender_svg(size=640)
+        self._rerender_svg(size=2048)
         self._canvas.reset_view()
 
     def clear(self) -> None:
@@ -640,7 +641,7 @@ class SvgOutput(OutputWidget):
             path = path + ".png"
         try:
             import resvg_py
-            png = resvg_py.svg_to_bytes(svg_string=_repair_svg_xml(self._svg), width=1024, height=1024, dpi=96.0)
+            png = resvg_py.svg_to_bytes(svg_string=_repair_svg_xml(self._svg), width=2048, height=2048, dpi=96.0)
             with open(path, "wb") as f:
                 f.write(bytes(png))
             self._status = f"已导出高清 PNG: {os.path.basename(path)}"

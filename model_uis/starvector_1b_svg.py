@@ -135,6 +135,8 @@ class StarVector1BSvgUI(ModelUI):
             ro.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
 
         tok = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json"))
+        if hasattr(tok, "compile") and not hasattr(tok, "encode"):
+            tok = tok.compile()
         bundle = (sessions, ro, tok)
         ctx.set_cache(ck, bundle)
         return bundle

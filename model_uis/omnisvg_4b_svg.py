@@ -138,6 +138,8 @@ class OmniSVG4BSvgUI(ModelUI):
         spec.loader.exec_module(mod)
 
         engine = mod.OmniSVG(model_dir, provider="cuda" if use_gpu else "cpu", keep_vision=False)
+        if hasattr(engine, "tok") and hasattr(engine.tok, "compile") and not hasattr(engine.tok, "encode"):
+            engine.tok = engine.tok.compile()
         bundle = (mod, engine)
         ctx.set_cache(ck, bundle)
         return bundle

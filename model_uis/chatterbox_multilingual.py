@@ -273,6 +273,8 @@ class ChatterboxMultilingualUI(ModelUI):
         lm = ort.InferenceSession(p_lm, sess_options=opts, providers=provs)
         cd = ort.InferenceSession(p_cd, sess_options=opts, providers=provs)
         tok = Tokenizer.from_file(p_tok)
+        if hasattr(tok, "compile") and not hasattr(tok, "encode"):
+            tok = tok.compile()
         cj = _ChineseCangjieConverter(p_cj)
 
         bundle = (se, em, lm, cd, tok, cj, p_def, os.path.basename(p_lm))

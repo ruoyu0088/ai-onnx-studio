@@ -151,6 +151,8 @@ class UnlimitedSvgUI(ModelUI):
             ro.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
 
         tok = Tokenizer.from_file(p_tok)
+        if hasattr(tok, "compile") and not hasattr(tok, "encode"):
+            tok = tok.compile()
         cfg = json.loads(open(p_cfg, encoding="utf-8").read()) if os.path.isfile(p_cfg) else {}
         pre = json.loads(open(p_pre, encoding="utf-8").read()) if os.path.isfile(p_pre) else {}
         bundle = (vis, emb, dec, ro, tok, cfg, pre)

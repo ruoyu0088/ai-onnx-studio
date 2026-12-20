@@ -120,16 +120,6 @@ class F5TTSOnnxUI(ModelUI):
                 tooltip="输入要合成的中文或英文文本（单次建议 15~80 字效果最稳）",
             ),
             SteppedSlider(
-                "nfe_steps",
-                label="去噪步数",
-                min_val=8,
-                max_val=32,
-                default=32,
-                step=4,
-                is_int=True,
-                tooltip="DiT 流匹配迭代步数：32 步音质最自然；16 步速度翻倍且依然很清晰",
-            ),
-            SteppedSlider(
                 "speed",
                 label="语速倍率",
                 min_val=0.60,
@@ -275,7 +265,8 @@ class F5TTSOnnxUI(ModelUI):
         if not target_text:
             raise ValueError("请输入要合成的文本内容")
 
-        nfe_steps = int(inputs["nfe_steps"])
+        # F5_Transformer.onnx has 31 baked ODE intervals (time_step 0..30 for NFE=32)
+        nfe_iters = 31
         speed = float(inputs["speed"])
         seed = int(inputs["seed"])
         use_gpu = "CPU" not in str(inputs["device"]) or "GPU" in str(inputs["device"])
@@ -342,9 +333,9 @@ class F5TTSOnnxUI(ModelUI):
         io_binding.bind_ortvalue_output(name=out_b[0], ortvalue=ort_inputs[0])
         io_binding.bind_ortvalue_output(name=out_b[1], ortvalue=ort_inputs[-1])
 
-        for step_i in range(nfe_steps):
+        for step_i in range(nfe_iters):
             ctx.check_cancelled()
-            ctx.report_progress(0.20 + 0.70 * (step_i / max(1, nfe_steps)), f"阶段 2/3: DiT 流匹配迭代 {step_i + 1}/{nfe_steps}")
+            ctx.report_progress(0.20 + 0.70 * (step_i / nfe_iters), f"阶段 2/3: DiT 流匹配迭代 {step_i + 1}/{nfe_iters}")
             sess_b.run_with_iobinding(io_binding)
 
         noise_out = io_binding.get_outputs()[0].numpy()
@@ -370,7 +361,7 @@ class F5TTSOnnxUI(ModelUI):
                 "参考文本": prompt_text,
                 "合成音频时长": f"{dur:.2f}s",
                 "采样率": f"{_MODEL_SR} Hz",
-                "去噪步数": nfe_steps,
+                "去噪步数": f"{nfe_iters} (NFE=32 固定步表)",
                 "合成耗时": f"{elapsed:.2f}s (RTF={elapsed / max(0.01, dur):.2f})",
             },
         }

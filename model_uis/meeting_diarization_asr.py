@@ -55,6 +55,38 @@ def _find_whisper_files(model_path: str) -> tuple[str, str, str]:
     return enc, dec, tok
 
 
+def _split_long_segment(samples: np.ndarray, sr: int, s_t: float, e_t: float, max_sec: float = 22.0) -> list[tuple[float, float]]:
+    """Split any segment longer than max_sec at quiet energy valleys so Whisper never hits its 30s cutoff."""
+    if (e_t - s_t) <= max_sec:
+        return [(s_t, e_t)]
+    out: list[tuple[float, float]] = []
+    cur = s_t
+    total_s = len(samples) / float(max(1, sr))
+    while cur < e_t - 0.1:
+        if (e_t - cur) <= max_sec:
+            out.append((cur, e_t))
+            break
+        # Search for quietest 100ms window in [cur + max_sec*0.65, cur + max_sec]
+        search_s = cur + max_sec * 0.65
+        search_e = min(e_t, cur + max_sec)
+        win = max(1, int(round(0.10 * sr)))
+        best_t = search_e
+        best_rms = float("inf")
+        t_probe = search_s
+        while t_probe + 0.10 <= min(search_e, total_s):
+            i0 = int(round(t_probe * sr))
+            seg = samples[i0 : i0 + win]
+            if len(seg) > 0:
+                rms = float(np.sqrt(np.mean(seg * seg)))
+                if rms < best_rms:
+                    best_rms = rms
+                    best_t = t_probe + 0.05
+            t_probe += 0.08
+        out.append((cur, best_t))
+        cur = best_t
+    return out
+
+
 class MeetingDiarizationASRUI(ModelUI):
     title = "多人会议说话人分离 + 日语/中文高精度语音识别"
     description = (
@@ -81,7 +113,7 @@ class MeetingDiarizationASRUI(ModelUI):
                 default=0,
             ),
             SteppedSlider("num_speakers", label="参会人数 (0 = 自动估计；已知人数时建议填准确值)", min_val=0, max_val=12, default=0, step=1, is_int=True),
-            SteppedSlider("cluster_thresh", label="声纹聚类阈值（自动人数时生效，越小分得越细）", min_val=0.20, max_val=0.95, default=0.50, step=0.05),
+            SteppedSlider("cluster_thresh", label="声纹聚类阈值（自动人数时生效，越大越容易合并，推荐 0.65~0.75）", min_val=0.20, max_val=0.95, default=0.70, step=0.05),
             SteppedSlider("min_dur_on", label="最短有效发言时长 (秒，调高可过滤碎片段)", min_val=0.10, max_val=2.00, default=0.40, step=0.10),
             SteppedSlider("pad_sec", label="切片前后上下文缓冲 Padding (秒，防吞字)", min_val=0.00, max_val=0.50, default=0.20, step=0.05),
             SteppedSlider("merge_gap", label="同说话人短停顿合并阈值 (秒)", min_val=0.00, max_val=1.50, default=0.55, step=0.05),
@@ -297,14 +329,34 @@ class MeetingDiarizationASRUI(ModelUI):
         if not raw_segs:
             return {"transcript": {"segments": [], "samples": work_samples, "sample_rate": sr}, "stats": []}
 
-        # Merge short pauses from the same speaker
+        # Filter tiny segments (<0.7s) that are completely nested inside a longer segment (prevents duplicate ASR)
+        cleaned: list[dict] = []
+        raw_list = [{"speaker": int(seg.speaker), "start": float(seg.start), "end": float(seg.end)} for seg in raw_segs]
+        for idx_r, cur_r in enumerate(raw_list):
+            dur_r = cur_r["end"] - cur_r["start"]
+            if dur_r < 0.70:
+                nested = any(
+                    i != idx_r and o["start"] <= cur_r["start"] + 0.05 and o["end"] >= cur_r["end"] - 0.05 and (o["end"] - o["start"]) > dur_r * 2.0
+                    for i, o in enumerate(raw_list)
+                )
+                if nested:
+                    continue
+            cleaned.append(cur_r)
+
+        # Merge short pauses from the same speaker (capped at 22s for Whisper 30s window safety)
         merged: list[dict] = []
-        for seg in raw_segs:
-            s_t, e_t, spk = float(seg.start), float(seg.end), int(seg.speaker)
-            if merged and merged[-1]["speaker"] == spk and (s_t - merged[-1]["end"]) <= merge_gap and (e_t - merged[-1]["start"]) < 24.0:
+        for seg in cleaned:
+            s_t, e_t, spk = seg["start"], seg["end"], seg["speaker"]
+            if merged and merged[-1]["speaker"] == spk and (s_t - merged[-1]["end"]) <= merge_gap and (e_t - merged[-1]["start"]) <= 22.0:
                 merged[-1]["end"] = max(merged[-1]["end"], e_t)
             else:
                 merged.append({"speaker": spk, "start": s_t, "end": e_t})
+
+        # Split any single long segment > 22s at quiet energy valleys so Whisper NEVER drops text past 30s
+        final_segs: list[dict] = []
+        for seg in merged:
+            for sub_s, sub_e in _split_long_segment(work_samples, sr, seg["start"], seg["end"], max_sec=22.0):
+                final_segs.append({"speaker": seg["speaker"], "start": sub_s, "end": sub_e})
 
         # 4. Run ASR on each segment with context padding + silence buffer
         transcript_segs: list[dict] = []
@@ -313,8 +365,8 @@ class MeetingDiarizationASRUI(ModelUI):
         total_len = len(work_samples)
         sil_pad = np.zeros(int(round(0.15 * sr)), dtype=np.float32)
 
-        total_segs = max(1, len(merged))
-        for seg_i, seg in enumerate(merged):
+        total_segs = max(1, len(final_segs))
+        for seg_i, seg in enumerate(final_segs):
             ctx.check_cancelled()
             ctx.report_progress(0.50 + 0.48 * (seg_i / total_segs), f"语音识别 {seg_i + 1}/{total_segs}")
             spk = seg["speaker"]
@@ -325,8 +377,15 @@ class MeetingDiarizationASRUI(ModelUI):
 
             text = "(仅说话人分离)"
             if rec is not None:
-                i0 = max(0, min(total_len, int(round((s_t - pad_sec) * sr))))
-                i1 = max(i0, min(total_len, int(round((e_t + pad_sec) * sr))))
+                # Clamp context padding so it does not bleed into an adjacent different speaker's utterance
+                left_t = max(0.0, s_t - pad_sec)
+                right_t = min(total_len / float(max(1, sr)), e_t + pad_sec)
+                if seg_i > 0 and final_segs[seg_i - 1]["speaker"] != spk:
+                    left_t = max(left_t, min(s_t, final_segs[seg_i - 1]["end"]))
+                if seg_i + 1 < total_segs and final_segs[seg_i + 1]["speaker"] != spk:
+                    right_t = min(right_t, max(e_t, final_segs[seg_i + 1]["start"]))
+                i0 = max(0, min(total_len, int(round(left_t * sr))))
+                i1 = max(i0, min(total_len, int(round(right_t * sr))))
                 chunk = work_samples[i0:i1]
                 if len(chunk) >= 800:
                     if norm_audio:

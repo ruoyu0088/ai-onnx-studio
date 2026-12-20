@@ -473,6 +473,9 @@ class ImageInput(InputWidget):
         self.preview_height = preview_height
         self._rgb: np.ndarray | None = None
         self._source_desc: str = ""
+        self._loading: bool = False
+        self._pending_cam_rgb: np.ndarray | None = None
+        self._cam_lock = threading.Lock()
         self._canvas = InteractiveImageCanvas(
             f"##img_in_{key}",
             title=f"大图查看 - {self.label}",
@@ -508,22 +511,46 @@ class ImageInput(InputWidget):
             return True
         return False
 
-    def _capture_camera(self) -> bool:
-        cap = cv2.VideoCapture(0)
-        if not cap.isOpened():
-            return False
-        try:
-            ok, bgr = cap.read()
-            if ok and bgr is not None:
-                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                self._set_rgb(rgb, "摄像头抓拍")
-                return True
-        finally:
-            cap.release()
-        return False
+    @property
+    def is_loading(self) -> bool:
+        return self._loading
+
+    def _capture_camera(self) -> None:
+        if self._loading:
+            return
+        self._loading = True
+        self._source_desc = "正在打开摄像头..."
+
+        def _cam_worker() -> None:
+            try:
+                cap = cv2.VideoCapture(0)
+                if cap.isOpened():
+                    try:
+                        ok, bgr = cap.read()
+                        if ok and bgr is not None:
+                            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                            with self._cam_lock:
+                                self._pending_cam_rgb = rgb
+                            return
+                    finally:
+                        cap.release()
+                self._source_desc = "未检测到可用摄像头"
+            except Exception as exc:
+                self._source_desc = f"摄像头打开失败: {exc}"
+            finally:
+                self._loading = False
+
+        threading.Thread(target=_cam_worker, daemon=True).start()
 
     def render(self) -> bool:
         changed = False
+        with self._cam_lock:
+            cam_rgb = self._pending_cam_rgb
+            self._pending_cam_rgb = None
+        if cam_rgb is not None:
+            self._set_rgb(cam_rgb, "摄像头抓拍")
+            changed = True
+
         imgui.push_id(f"img_in_{self.key}")
         try:
             imgui.text(self.label)
@@ -545,9 +572,10 @@ class ImageInput(InputWidget):
                     changed = True
             if self.allow_camera:
                 imgui.same_line()
-                if imgui.button("摄像头抓拍"):
-                    if self._capture_camera():
-                        changed = True
+                imgui.begin_disabled(self._loading)
+                if imgui.button("打开摄像头中..." if self._loading else "摄像头抓拍"):
+                    self._capture_camera()
+                imgui.end_disabled()
             if self._rgb is not None:
                 imgui.same_line()
                 if imgui.button("清空"):
@@ -1368,6 +1396,8 @@ class AudioInput(InputWidget):
         self._stream: Any = None
         self._lock = threading.Lock()
         self._status = ""
+        self._loading = False
+        self._pending_loaded: tuple[np.ndarray, str, str] | None = None
 
         # Playback state
         self._playing = False
@@ -1407,6 +1437,10 @@ class AudioInput(InputWidget):
     @property
     def is_recording(self) -> bool:
         return self._recording
+
+    @property
+    def is_loading(self) -> bool:
+        return self._loading
 
     @property
     def is_playing(self) -> bool:
@@ -1462,54 +1496,60 @@ class AudioInput(InputWidget):
             self._status = f"内存音频 ({self._duration_s:.2f}s)"
 
     def _load_audio_file(self, path: str) -> None:
-        if not path or not os.path.isfile(path):
+        if not path or not os.path.isfile(path) or self._loading:
             return
         self._stop_playback()
-        low = path.lower()
-        try:
-            if low.endswith(".pcm"):
-                raw = np.fromfile(path, dtype=np.int16)
-                self._samples = raw.astype(np.float32) / 32768.0
-                self._path = path
-            elif low.endswith(".wav"):
-                with wave.open(path, "rb") as wf:
-                    sr = wf.getframerate()
-                    ch = wf.getnchannels()
-                    sw = wf.getsampwidth()
-                    raw = wf.readframes(wf.getnframes())
-                if sw == 2:
-                    arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-                elif sw == 4:
-                    arr = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+        self._loading = True
+        self._status = f"正在后台解码 {os.path.basename(path)}..."
+
+        def _decode_worker() -> None:
+            low = path.lower()
+            try:
+                if low.endswith(".pcm"):
+                    raw = np.fromfile(path, dtype=np.int16)
+                    arr = raw.astype(np.float32) / 32768.0
+                elif low.endswith(".wav"):
+                    with wave.open(path, "rb") as wf:
+                        sr = wf.getframerate()
+                        ch = wf.getnchannels()
+                        sw = wf.getsampwidth()
+                        raw = wf.readframes(wf.getnframes())
+                    if sw == 2:
+                        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                    elif sw == 4:
+                        arr = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+                    else:
+                        arr = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+                    if ch > 1:
+                        arr = arr.reshape(-1, ch).mean(axis=1)
+                    if sr != self.sample_rate and len(arr) > 0:
+                        new_len = int(round(len(arr) * self.sample_rate / sr))
+                        x_old = np.linspace(0.0, 1.0, len(arr), endpoint=False)
+                        x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
+                        arr = np.interp(x_new, x_old, arr).astype(np.float32)
                 else:
-                    arr = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-                if ch > 1:
-                    arr = arr.reshape(-1, ch).mean(axis=1)
-                if sr != self.sample_rate and len(arr) > 0:
-                    new_len = int(round(len(arr) * self.sample_rate / sr))
-                    x_old = np.linspace(0.0, 1.0, len(arr), endpoint=False)
-                    x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
-                    arr = np.interp(x_new, x_old, arr).astype(np.float32)
-                self._samples = arr
-                self._path = path
-            else:
-                cmd = [
-                    "ffmpeg", "-v", "error", "-i", path,
-                    "-vn", "-ac", "1", "-ar", str(self.sample_rate),
-                    "-f", "s16le", "pipe:1",
-                ]
-                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-                if proc.returncode != 0 or not proc.stdout:
-                    err = proc.stderr.decode("utf-8", errors="ignore").strip()
-                    self._status = f"ffmpeg 解码失败（请确认已安装 ffmpeg）: {err[:120]}"
-                    return
-                raw = np.frombuffer(proc.stdout, dtype=np.int16)
-                self._samples = raw.astype(np.float32) / 32768.0
-                self._path = path
-            self._reset_view_and_selection()
-            self._status = f"{os.path.basename(path)} ({self._duration_s:.2f}s @ {self.sample_rate}Hz)"
-        except Exception as exc:
-            self._status = f"加载失败: {exc}"
+                    cmd = [
+                        "ffmpeg", "-v", "error", "-i", path,
+                        "-vn", "-ac", "1", "-ar", str(self.sample_rate),
+                        "-f", "s16le", "pipe:1",
+                    ]
+                    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+                    if proc.returncode != 0 or not proc.stdout:
+                        err = proc.stderr.decode("utf-8", errors="ignore").strip()
+                        self._status = f"ffmpeg 解码失败（请确认已安装 ffmpeg）: {err[:120]}"
+                        return
+                    raw = np.frombuffer(proc.stdout, dtype=np.int16)
+                    arr = raw.astype(np.float32) / 32768.0
+                dur = len(arr) / float(max(1, self.sample_rate))
+                status_txt = f"{os.path.basename(path)} ({dur:.2f}s @ {self.sample_rate}Hz)"
+                with self._lock:
+                    self._pending_loaded = (arr, path, status_txt)
+            except Exception as exc:
+                self._status = f"加载失败: {exc}"
+            finally:
+                self._loading = False
+
+        threading.Thread(target=_decode_worker, daemon=True).start()
 
     def _start_recording(self) -> None:
         self._stop_playback()
@@ -1589,6 +1629,17 @@ class AudioInput(InputWidget):
 
     def render(self) -> bool:
         changed = False
+        with self._lock:
+            loaded = self._pending_loaded
+            self._pending_loaded = None
+        if loaded is not None:
+            arr, path, st = loaded
+            self._samples = arr
+            self._path = path
+            self._reset_view_and_selection()
+            self._status = st
+            changed = True
+
         imgui.push_id(f"aud_in_{self.key}")
         try:
             th = current_theme()

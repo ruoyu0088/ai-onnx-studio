@@ -239,11 +239,14 @@ class ViTTrackUI(ModelUI):
             cap.set(cv2.CAP_PROP_POS_FRAMES, float(start_f))
             cur = start_f
             processed = 0
+            est_total = max(1, min(max_frames, (end_f - start_f) // step + 1))
             while cur <= end_f and processed < max_frames:
+                ctx.check_cancelled()
                 ok_read, bgr = cap.read()
                 if not ok_read or bgr is None:
                     break
                 if (cur - start_f) % step == 0:
+                    ctx.report_progress(processed / est_total, f"跟踪帧 {processed + 1}/{est_total}")
                     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
                     status = "搜索中"
                     score = 0.0

@@ -283,8 +283,16 @@ class MeetingDiarizationASRUI(ModelUI):
             if 1e-4 < pk < 0.7:
                 work_samples = work_samples * (0.85 / pk)
 
+        ctx.report_progress(0.05, "正在执行说话人分离...")
         sd = self._get_diarizer(ctx, seg_entry.model_path, emb_entry.model_path, num_spk, thresh, min_on, threads)
-        raw_segs = list(sd.process(work_samples).sort_by_start_time())
+        def _sd_cb(done_chunks: int, total_chunks: int) -> int:
+            if ctx.is_cancelled:
+                return 1
+            if total_chunks > 0:
+                ctx.report_progress(0.05 + 0.45 * (done_chunks / total_chunks), f"说话人分离 {done_chunks}/{total_chunks}")
+            return 0
+        raw_segs = list(sd.process(work_samples, callback=_sd_cb).sort_by_start_time())
+        ctx.check_cancelled()
 
         if not raw_segs:
             return {"transcript": {"segments": [], "samples": work_samples, "sample_rate": sr}, "stats": []}
@@ -305,7 +313,10 @@ class MeetingDiarizationASRUI(ModelUI):
         total_len = len(work_samples)
         sil_pad = np.zeros(int(round(0.15 * sr)), dtype=np.float32)
 
-        for seg in merged:
+        total_segs = max(1, len(merged))
+        for seg_i, seg in enumerate(merged):
+            ctx.check_cancelled()
+            ctx.report_progress(0.50 + 0.48 * (seg_i / total_segs), f"语音识别 {seg_i + 1}/{total_segs}")
             spk = seg["speaker"]
             s_t, e_t = seg["start"], seg["end"]
             dur = max(0.0, e_t - s_t)

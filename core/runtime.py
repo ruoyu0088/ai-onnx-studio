@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from .config import get_config
-from .introspect import ModelSpec, inspect_onnx_model
+from .introspect import ModelSpec, TensorSpec, inspect_onnx_model
 
 
 @dataclass
@@ -39,7 +41,82 @@ class RuntimeManager:
         self._ort_available: bool | None = None
         self._available_providers: list[str] = []
         self._last_fallback_note: str = ""
+        self._spec_cache_disk: dict[str, dict[str, Any]] = {}
+        self._load_spec_cache_disk()
         self._detect_providers()
+
+    @property
+    def _spec_cache_path(self) -> Path:
+        return get_config().models_root / "spec_cache.json"
+
+    def _load_spec_cache_disk(self) -> None:
+        p = self._spec_cache_path
+        if not p.is_file():
+            return
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._spec_cache_disk = data
+        except Exception:
+            self._spec_cache_disk = {}
+
+    def _save_spec_cache_disk(self) -> None:
+        p = self._spec_cache_path
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(self._spec_cache_disk, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _spec_from_disk(self, norm_path: str) -> ModelSpec | None:
+        if not os.path.isfile(norm_path):
+            return None
+        st = os.stat(norm_path)
+        entry = self._spec_cache_disk.get(norm_path)
+        if not isinstance(entry, dict):
+            return None
+        if entry.get("size") != st.st_size or abs(float(entry.get("mtime", 0.0)) - st.st_mtime) > 1.0:
+            return None
+        try:
+            return ModelSpec(
+                model_path=norm_path,
+                file_size_bytes=int(entry.get("size", 0)),
+                inputs=[TensorSpec(t["name"], t["shape"], t["dtype"]) for t in entry.get("inputs", [])],
+                outputs=[TensorSpec(t["name"], t["shape"], t["dtype"]) for t in entry.get("outputs", [])],
+                producer_name=str(entry.get("producer_name", "")),
+                graph_name=str(entry.get("graph_name", "")),
+                description=str(entry.get("description", "")),
+                domain=str(entry.get("domain", "")),
+                version=int(entry.get("version", 0)),
+                custom_metadata=dict(entry.get("custom_metadata", {})),
+                sibling_files=list(entry.get("sibling_files", [])),
+                readme_excerpt=str(entry.get("readme_excerpt", "")),
+            )
+        except Exception:
+            return None
+
+    def _store_spec_disk(self, norm_path: str, spec: ModelSpec) -> None:
+        if spec.error or not os.path.isfile(norm_path):
+            return
+        try:
+            st = os.stat(norm_path)
+            self._spec_cache_disk[norm_path] = {
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+                "inputs": [asdict(t) for t in spec.inputs],
+                "outputs": [asdict(t) for t in spec.outputs],
+                "producer_name": spec.producer_name,
+                "graph_name": spec.graph_name,
+                "description": spec.description,
+                "domain": spec.domain,
+                "version": spec.version,
+                "custom_metadata": spec.custom_metadata,
+                "sibling_files": spec.sibling_files,
+                "readme_excerpt": spec.readme_excerpt,
+            }
+            self._save_spec_cache_disk()
+        except Exception:
+            pass
 
     def _detect_providers(self) -> None:
         try:
@@ -106,8 +183,14 @@ class RuntimeManager:
         so.log_severity_level = 3
         if cfg.intra_op_threads > 0:
             so.intra_op_num_threads = cfg.intra_op_threads
+        else:
+            # Leave 2-4 cores free so Windows UI / OpenGL rendering never starves during CPU inference
+            n_cpu = os.cpu_count() or 4
+            so.intra_op_num_threads = max(1, n_cpu - (4 if n_cpu >= 12 else 2))
         if cfg.inter_op_threads > 0:
             so.inter_op_num_threads = cfg.inter_op_threads
+        else:
+            so.inter_op_num_threads = 1
 
         providers = self.resolve_providers(mode)
         self._last_fallback_note = ""
@@ -135,10 +218,28 @@ class RuntimeManager:
         with self._lock:
             if not force_refresh and norm_path in self._specs:
                 return self._specs[norm_path]
+            if not force_refresh:
+                cached = self._spec_from_disk(norm_path)
+                if cached is not None:
+                    self._specs[norm_path] = cached
+                    return cached
         spec = inspect_onnx_model(norm_path)
         with self._lock:
             self._specs[norm_path] = spec
+            self._store_spec_disk(norm_path, spec)
         return spec
+
+    def get_cached_spec_only(self, model_path: str) -> ModelSpec | None:
+        """Fast non-blocking lookup: returns ModelSpec if already in memory or disk cache, else None."""
+        norm_path = os.path.abspath(model_path)
+        with self._lock:
+            if norm_path in self._specs:
+                return self._specs[norm_path]
+            cached = self._spec_from_disk(norm_path)
+            if cached is not None:
+                self._specs[norm_path] = cached
+                return cached
+        return None
 
     def clear_cache(self, model_path: str | None = None) -> None:
         with self._lock:

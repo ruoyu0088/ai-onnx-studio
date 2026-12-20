@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from core.introspect import ModelSpec
+
+
+class InferenceCancelled(Exception):
+    """Raised cleanly when the user clicks the Cancel button during a long-running model loop."""
 
 
 @dataclass
@@ -21,6 +26,21 @@ class RunContext:
     ort_session: Any = None
     active_providers: list[str] = field(default_factory=list)
     _state: dict[str, Any] = field(default_factory=dict)
+    _cancel_event: threading.Event | None = None
+    _progress_cb: Callable[[float, str], None] | None = None
+
+    @property
+    def is_cancelled(self) -> bool:
+        return bool(self._cancel_event is not None and self._cancel_event.is_set())
+
+    def check_cancelled(self) -> None:
+        if self.is_cancelled:
+            raise InferenceCancelled("用户已取消推理")
+
+    def report_progress(self, fraction: float, message: str = "") -> None:
+        """Report live progress (0.0 .. 1.0) and optional status text from background thread."""
+        if self._progress_cb is not None:
+            self._progress_cb(max(0.0, min(1.0, float(fraction))), str(message))
 
     def path_in_dir(self, filename: str) -> str:
         """Resolve a companion file (e.g. tokens.txt, config.json) in the model directory."""
@@ -170,7 +190,7 @@ SDK_LLM_DOCS = """## `ui_sdk` 声明式 UI 库使用说明
 **严格规范**：
 1. 不要直接调用底层 `imgui.*` API，仅使用下方提供的声明式组件。
 2. `run(self, ctx, inputs)` 会自动在后台线程执行，请直接写同步推理代码并返回一个 `dict`，其 key 与 `build_outputs()` 中定义的组件 key 对应。
-3. `ctx` 提供：`ctx.ort_session`（`onnxruntime.InferenceSession`，若类属性 `needs_ort_session = False` 则为 `None`）、`ctx.model_path`、`ctx.model_dir`、`ctx.path_in_dir("文件名")`、`ctx.spec`、`ctx.get_cache(k)` / `ctx.set_cache(k, v)`，以及多模型协同接口 `ctx.get_model(key)` / `ctx.get_session(key)`。
+3. `ctx` 提供：`ctx.ort_session`（`onnxruntime.InferenceSession`，若类属性 `needs_ort_session = False` 则为 `None`）、`ctx.model_path`、`ctx.model_dir`、`ctx.path_in_dir("文件名")`、`ctx.spec`、`ctx.get_cache(k)` / `ctx.set_cache(k, v)`、多模型接口 `ctx.get_model(key)` / `ctx.get_session(key)`，以及长循环进度与取消接口 `ctx.report_progress(0.0~1.0, "说明")`、`ctx.is_cancelled` / `ctx.check_cancelled()`。
 4. 数值调节控件请优先使用 `SteppedSlider` 或 `NumberInput`（内置滑块+精确输入框+键盘方向键步进，对鼠标友好）。
 
 ### 可用输入组件 (`from ui_sdk import ...`)

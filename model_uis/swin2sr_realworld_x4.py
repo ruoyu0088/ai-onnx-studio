@@ -130,10 +130,13 @@ class TiledSuperResUI(ModelUI):
             acc = None
             wsum = None
             scale = 1
+            total_tiles = len(ys) * len(xs)
             for y0 in ys:
                 y1 = min(h, y0 + tile_size)
                 for x0 in xs:
+                    ctx.check_cancelled()
                     x1 = min(w, x0 + tile_size)
+                    ctx.report_progress(tiles_run / max(1, total_tiles), f"超分块 {tiles_run + 1}/{total_tiles}")
                     patch = rgb[y0:y1, x0:x1]
                     out_p, scale = _run_sr_patch(ctx.ort_session, inp_spec, patch, pad_multiple=self.pad_multiple)
                     tiles_run += 1

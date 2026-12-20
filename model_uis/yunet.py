@@ -226,7 +226,10 @@ class YuNetFaceUI(ModelUI):
         out_frames: list[np.ndarray] = []
         rows: list[dict] = []
 
-        for f_idx, rgb in frames_to_run:
+        total_fr = max(1, len(frames_to_run))
+        for idx_f, (f_idx, rgb) in enumerate(frames_to_run):
+            ctx.check_cancelled()
+            ctx.report_progress(idx_f / total_fr, f"人脸跟踪 {idx_f + 1}/{total_fr}")
             bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
             faces = self._detect_faces(det, bgr)
             tracked: list[dict] = []

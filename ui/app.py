@@ -193,8 +193,10 @@ class AIOnnxStudioApp(DesktopApp):
         self.playground.open_ai_modal()
 
     def _status_text(self) -> str:
+        if self.playground.loading_model:
+            return f"正在后台加载模型: {self.playground.loading_model_name}..."
         if self.playground.running:
-            return "正在后台执行模型推理..."
+            return self.playground.progress_msg or "正在后台执行模型推理..."
         if self.hub_tab.hub.has_active_downloads():
             return "后台正在下载模型文件..."
         if self.benchmark_tab.is_busy:

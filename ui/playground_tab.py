@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import threading
 import time
 import traceback
@@ -34,9 +35,19 @@ from ai_codegen import (
 )
 from core import ModelEntry, ModelSpec, get_registry, get_runtime_manager
 from ui_sdk import AutoModelUI, ImageInput, ModelUI, RunContext, VideoFrameInput
+from ui_sdk.base import InferenceCancelled
 
 if TYPE_CHECKING:
     from .app import AIOnnxStudioApp
+
+
+def _lower_current_thread_priority() -> None:
+    """Lower worker thread priority on Windows so UI / OpenGL rendering always stays responsive."""
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.SetThreadPriority(k32.GetCurrentThread(), -1)  # THREAD_PRIORITY_BELOW_NORMAL
+    except Exception:
+        pass
 
 
 class PlaygroundTab:
@@ -50,6 +61,13 @@ class PlaygroundTab:
         self.ui_error: str = ""
         self.run_error: str = ""
         self.running: bool = False
+        self.loading_model: bool = False
+        self.loading_model_name: str = ""
+        self.progress_frac: float = 0.0
+        self.progress_msg: str = ""
+        self._cancel_event: threading.Event | None = None
+        self._load_gen: int = 0
+        self._pending_loaded: tuple[int, ModelEntry, ModelSpec, bool] | None = None
         self.last_latency_ms: float = 0.0
         self.latency_history: list[float] = []
         self.active_providers: list[str] = []
@@ -94,11 +112,42 @@ class PlaygroundTab:
         self._ai_editor = CodeEditor("##ai_ui_editor", text="", language="Python", show_toolbar=True)
 
     def load_model(self, entry: ModelEntry, *, force_auto: bool = False) -> None:
+        self._load_gen += 1
+        gen = self._load_gen
+
+        if entry.is_pipeline:
+            spec = ModelSpec(model_path="", description=entry.description)
+            self._finish_load_model(entry, spec, force_auto=force_auto)
+            return
+
+        rt = get_runtime_manager()
+        cached = rt.get_cached_spec_only(entry.model_path)
+        if cached is not None:
+            self._finish_load_model(entry, cached, force_auto=force_auto)
+            return
+
+        # Non-blocking background inspection so large ONNX models never freeze the UI!
+        self.loading_model = True
+        self.loading_model_name = entry.name
+        self.app.log(f"正在后台解析模型规格: {entry.name} ({entry.model_path})", "cmd")
+
+        def _inspect_worker() -> None:
+            _lower_current_thread_priority()
+            spec = rt.get_spec(entry.model_path, force_refresh=False)
+            with self._lock:
+                self._pending_loaded = (gen, entry, spec, force_auto)
+
+        threading.Thread(target=_inspect_worker, daemon=True).start()
+
+    def _finish_load_model(self, entry: ModelEntry, spec: ModelSpec, *, force_auto: bool = False) -> None:
         if self.model_ui is not None:
             self.model_ui.dispose()
             self.model_ui = None
 
+        self.loading_model = False
+        self.loading_model_name = ""
         self.entry = entry
+        self.spec = spec
         self.ui_error = ""
         self.run_error = ""
         self.is_custom_ui = False
@@ -108,15 +157,8 @@ class PlaygroundTab:
         self.last_latency_ms = 0.0
 
         get_registry().mark_used(entry.key)
-        self.app.log(f"正在加载模型: {entry.name} ({entry.model_path})", "cmd")
-
-        rt = get_runtime_manager()
-        if entry.is_pipeline:
-            self.spec = ModelSpec(model_path="", description=entry.description)
-        else:
-            self.spec = rt.get_spec(entry.model_path, force_refresh=True)
-            if self.spec.error:
-                self.app.log(f"模型自省提示: {self.spec.error}", "warn")
+        if spec.error:
+            self.app.log(f"模型自省提示: {spec.error}", "warn")
 
         if not force_auto and entry.has_custom_ui:
             res = load_custom_ui(entry, self.spec)
@@ -177,18 +219,26 @@ class PlaygroundTab:
 
     @property
     def is_active_media(self) -> bool:
+        if self.loading_model:
+            return True
         if self.model_ui is None:
             return False
         for w in self.model_ui.inputs:
-            if getattr(w, "is_recording", False) or getattr(w, "is_playing", False):
+            if getattr(w, "is_recording", False) or getattr(w, "is_playing", False) or getattr(w, "is_loading", False):
                 return True
         for w in self.model_ui.outputs:
             if getattr(w, "is_playing", False):
                 return True
         return False
 
+    def cancel_run(self) -> None:
+        if self._cancel_event is not None and self.running:
+            self._cancel_event.set()
+            self.progress_msg = "正在取消推理..."
+            self.app.toast("已发送取消信号，将在当前块/帧结束后中止", "warn")
+
     def trigger_run(self) -> None:
-        if self.running or self.entry is None or self.spec is None or self.model_ui is None:
+        if self.running or self.loading_model or self.entry is None or self.spec is None or self.model_ui is None:
             return
         try:
             values = self.model_ui.collect_input_values()
@@ -199,16 +249,27 @@ class PlaygroundTab:
 
         self.running = True
         self.run_error = ""
+        self.progress_frac = 0.0
+        self.progress_msg = "正在准备推理..."
+        cancel_ev = threading.Event()
+        self._cancel_event = cancel_ev
         entry = self.entry
         spec = self.spec
         ui_obj = self.model_ui
         provider_mode = self.app.current_provider_mode
 
+        def _on_prog(frac: float, msg: str) -> None:
+            self.progress_frac = frac
+            if msg:
+                self.progress_msg = msg
+
         def _worker() -> None:
+            _lower_current_thread_priority()
             try:
                 sess = None
                 active_provs: list[str] = []
                 if ui_obj.needs_ort_session and not entry.is_pipeline and entry.model_path:
+                    _on_prog(0.02, "正在初始化 ONNX 会话...")
                     rt = get_runtime_manager()
                     sess, active_provs = rt.get_session(entry.model_path, provider_mode=provider_mode)
                     if rt.last_fallback_note:
@@ -225,6 +286,8 @@ class PlaygroundTab:
                     ort_session=sess,
                     active_providers=active_provs,
                     _state=self._ctx_cache,
+                    _cancel_event=cancel_ev,
+                    _progress_cb=_on_prog,
                 )
                 t0 = time.perf_counter()
                 out = ui_obj.run(ctx, values)
@@ -233,22 +296,34 @@ class PlaygroundTab:
                     self._pending_results = out if isinstance(out, dict) else {}
                     self._pending_latency = dt_ms
                     self.active_providers = active_provs
+            except InferenceCancelled as exc:
+                self.app.log(str(exc), "warn")
+                self.app.toast("推理已取消", "info")
             except Exception:
                 with self._lock:
                     self._pending_error = traceback.format_exc()
             finally:
                 self.running = False
+                self.progress_frac = 0.0
+                self.progress_msg = ""
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def poll_results(self) -> None:
         with self._lock:
+            loaded = self._pending_loaded
             res = self._pending_results
             err = self._pending_error
             lat = self._pending_latency
+            self._pending_loaded = None
             self._pending_results = None
             self._pending_error = None
             self._pending_latency = None
+
+        if loaded is not None:
+            gen, entry, spec, force_auto = loaded
+            if gen == self._load_gen:
+                self._finish_load_model(entry, spec, force_auto=force_auto)
 
         if res is not None and self.model_ui is not None:
             try:
@@ -333,11 +408,20 @@ class PlaygroundTab:
                 ).render()
 
                 imgui.same_line()
-                with accent_button(th):
-                    imgui.begin_disabled(self.running)
-                    if imgui.button("推理运行中...###run_btn" if self.running else "运行推理 (Ctrl+Enter)###run_btn"):
-                        self.trigger_run()
-                    imgui.end_disabled()
+                if not self.running:
+                    with accent_button(th):
+                        imgui.begin_disabled(self.loading_model)
+                        if imgui.button("加载模型中...###run_btn" if self.loading_model else "运行推理 (Ctrl+Enter)###run_btn"):
+                            self.trigger_run()
+                        imgui.end_disabled()
+                else:
+                    with danger_button(th):
+                        if imgui.button("取消推理###run_btn"):
+                            self.cancel_run()
+                    imgui.same_line()
+                    imgui.set_next_item_width(140.0)
+                    p_txt = self.progress_msg or f"{int(self.progress_frac * 100)}%"
+                    imgui.progress_bar(self.progress_frac if self.progress_frac > 0.0 else -1.0 * float(imgui.get_time()), ImVec2(140.0, 0.0), p_txt)
 
                 imgui.same_line()
                 if imgui.button("清空输出"):

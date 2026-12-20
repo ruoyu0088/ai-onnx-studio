@@ -23,6 +23,7 @@ from imgui_kit import (
 )
 
 from .base import OutputWidget
+from .image_canvas import InteractiveImageCanvas
 from .inputs import SteppedSlider
 
 
@@ -76,8 +77,8 @@ class ImageOutput(OutputWidget):
         self._rgba_before: np.ndarray | None = None
         self._view_mode = 0  # 0=结果, 1=并排对比, 2=卷帘对比
         self._wipe = SteppedSlider(f"wipe_{key}", "卷帘位置", min_val=0.0, max_val=1.0, default=0.5, step=0.05)
-        self._prev = ImagePreview(f"##img_out_{key}", placeholder="运行推理后显示图像输出")
-        self._prev_before = ImagePreview(f"##img_out_b_{key}", placeholder="原图")
+        self._prev = InteractiveImageCanvas(f"##img_out_{key}", title=f"大图查看 - {self.label}", placeholder="运行推理后显示图像输出")
+        self._prev_before = InteractiveImageCanvas(f"##img_out_b_{key}", title=f"原图大图 - {self.label}", placeholder="原图")
 
     def set_data(self, data: Any) -> None:
         if data is None:
@@ -152,14 +153,17 @@ class ImageOutput(OutputWidget):
 
         if self._rgba_before is not None and self._view_mode == 1:
             half_w = max(80.0, (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) * 0.5)
-            self._prev_before.render(width=half_w, height=self.height)
+            self._prev.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+            self._prev_before.render_canvas(width=half_w, height=self.height, allow_left_pan=True)
             imgui.same_line()
-            self._prev.render(width=half_w, height=self.height)
+            self._prev.render_canvas(width=half_w, height=self.height, allow_left_pan=True)
         else:
             if self._rgba_before is not None and self._view_mode == 2:
                 if self._wipe.render():
                     self._refresh_texture()
-            self._prev.render(width=0.0, height=self.height)
+            self._prev.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+            self._prev.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
+        self._prev.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
         imgui.pop_id()
 
     def dispose(self) -> None:
@@ -184,7 +188,7 @@ class DetectionOverlay(OutputWidget):
         self.height = height
         self._rgba: np.ndarray | None = None
         self._count: int = 0
-        self._prev = ImagePreview(f"##det_out_{key}", placeholder="运行推理后显示目标检测结果")
+        self._prev = InteractiveImageCanvas(f"##det_out_{key}", title=f"检测结果大图 - {self.label}", placeholder="运行推理后显示目标检测结果")
 
     def set_data(self, data: Any) -> None:
         if data is None:
@@ -258,7 +262,9 @@ class DetectionOverlay(OutputWidget):
                 dialogs = current_dialogs()
                 if dialogs is not None:
                     dialogs.save_file("保存检测结果", filters=["PNG", "*.png"], callback=self._save_png)
-        self._prev.render(width=0.0, height=self.height)
+        self._prev.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+        self._prev.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
+        self._prev.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
         imgui.pop_id()
 
     def dispose(self) -> None:
@@ -276,7 +282,7 @@ class MaskOverlay(OutputWidget):
         self._cutout_rgba: np.ndarray | None = None
         self._mode = 0  # 0=叠加, 1=透明抠图, 2=伪彩色热力图, 3=原图
         self._opacity = SteppedSlider(f"op_{key}", "叠加透明度", min_val=0.0, max_val=1.0, default=0.55, step=0.05)
-        self._prev = ImagePreview(f"##mask_out_{key}", placeholder="运行推理后显示遮罩 / 抠图 / 深度图")
+        self._prev = InteractiveImageCanvas(f"##mask_out_{key}", title=f"遮罩/深度图大图 - {self.label}", placeholder="运行推理后显示遮罩 / 抠图 / 深度图")
 
     def set_data(self, data: Any) -> None:
         if data is None:
@@ -368,7 +374,9 @@ class MaskOverlay(OutputWidget):
             if self._mode == 0 and self._rgb is not None:
                 if self._opacity.render():
                     self._rebuild_preview()
-        self._prev.render(width=0.0, height=self.height)
+        self._prev.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+        self._prev.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
+        self._prev.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
         imgui.pop_id()
 
     def dispose(self) -> None:

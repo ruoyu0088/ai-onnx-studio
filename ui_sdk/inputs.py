@@ -14,7 +14,6 @@ import numpy as np
 from imgui_bundle import imgui
 from imgui_kit import (
     ColorPickerButton,
-    ImagePreview,
     PathPicker,
     accent_button,
     current_dialogs,
@@ -27,6 +26,7 @@ from imgui_kit import (
 )
 
 from .base import InputWidget
+from .image_canvas import InteractiveImageCanvas
 
 
 def _clamp(val: float, lo: float | None, hi: float | None) -> float:
@@ -472,7 +472,11 @@ class ImageInput(InputWidget):
         self.preview_height = preview_height
         self._rgb: np.ndarray | None = None
         self._source_desc: str = ""
-        self._preview = ImagePreview(f"##img_in_{key}", placeholder="未选择图片（支持选择文件 / 粘贴剪贴板 / 摄像头抓拍）")
+        self._canvas = InteractiveImageCanvas(
+            f"##img_in_{key}",
+            title=f"大图查看 - {self.label}",
+            placeholder="未选择图片（支持选择文件 / 粘贴剪贴板 / 摄像头抓拍）",
+        )
 
     def get_value(self) -> np.ndarray | None:
         return self._rgb
@@ -481,7 +485,7 @@ class ImageInput(InputWidget):
         if value is None:
             self._rgb = None
             self._source_desc = ""
-            self._preview.clear()
+            self._canvas.clear()
         elif isinstance(value, str):
             rgb = _load_image_rgb(value)
             if rgb is not None:
@@ -493,7 +497,8 @@ class ImageInput(InputWidget):
     def _set_rgb(self, rgb: np.ndarray, desc: str) -> None:
         self._rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
         self._source_desc = f"{desc} ({self._rgb.shape[1]}×{self._rgb.shape[0]})"
-        self._preview.set_array(_rgb_to_rgba(self._rgb))
+        self._canvas.set_array(_rgb_to_rgba(self._rgb))
+        self._canvas.reset_view()
 
     def paste_from_clipboard(self) -> bool:
         rgb = _grab_clipboard_rgb()
@@ -519,44 +524,48 @@ class ImageInput(InputWidget):
     def render(self) -> bool:
         changed = False
         imgui.push_id(f"img_in_{self.key}")
-        imgui.text(self.label)
-        if self._source_desc:
-            imgui.same_line()
-            imgui.text_colored(current_theme().text_muted, self._source_desc)
+        try:
+            imgui.text(self.label)
+            if self._source_desc:
+                imgui.same_line()
+                imgui.text_colored(current_theme().text_muted, self._source_desc)
 
-        if imgui.button("选择图片"):
-            dialogs = current_dialogs()
-            if dialogs is not None:
-                dialogs.open_file(
-                    "选择图片",
-                    filters=["Images", "*.png *.jpg *.jpeg *.bmp *.webp", "All Files", "*"],
-                    callback=lambda p: self.set_value(p) if p else None,
-                )
-        imgui.same_line()
-        if imgui.button("粘贴剪贴板"):
-            if self.paste_from_clipboard():
-                changed = True
-        if self.allow_camera:
+            if imgui.button("选择图片"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.open_file(
+                        "选择图片",
+                        filters=["Images", "*.png *.jpg *.jpeg *.bmp *.webp", "All Files", "*"],
+                        callback=lambda p: self.set_value(p) if p else None,
+                    )
             imgui.same_line()
-            if imgui.button("摄像头抓拍"):
-                if self._capture_camera():
+            if imgui.button("粘贴剪贴板"):
+                if self.paste_from_clipboard():
                     changed = True
-        if self._rgb is not None:
-            imgui.same_line()
-            if imgui.button("清空"):
-                self.set_value(None)
-                changed = True
+            if self.allow_camera:
+                imgui.same_line()
+                if imgui.button("摄像头抓拍"):
+                    if self._capture_camera():
+                        changed = True
+            if self._rgb is not None:
+                imgui.same_line()
+                if imgui.button("清空"):
+                    self.set_value(None)
+                    changed = True
 
-        self._preview.render(width=0.0, height=self.preview_height)
-        imgui.pop_id()
+            self._canvas.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+            self._canvas.render_canvas(width=0.0, height=self.preview_height, allow_left_pan=True)
+            self._canvas.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
+        finally:
+            imgui.pop_id()
         return changed
 
     def dispose(self) -> None:
-        self._preview.destroy()
+        self._canvas.destroy()
 
 
 class ImageBoxInput(InputWidget):
-    """Image + bounding box selector with BOTH mouse drag AND keyboard-stepped coordinate controls."""
+    """Image + bounding box selector with zoom/pan, top-layer box drawing, popout modal, and keyboard stepping."""
 
     def __init__(self, key: str, label: str = "输入图片与目标框", *, preview_height: float = 240.0) -> None:
         super().__init__(key, label)
@@ -567,9 +576,14 @@ class ImageBoxInput(InputWidget):
         self._ny = SteppedSlider(f"{key}_ny", "框 Y (归一化)", min_val=0.0, max_val=0.95, default=0.25, step=0.02)
         self._nw = SteppedSlider(f"{key}_nw", "框 宽 W", min_val=0.04, max_val=1.0, default=0.40, step=0.02)
         self._nh = SteppedSlider(f"{key}_nh", "框 高 H", min_val=0.04, max_val=1.0, default=0.45, step=0.02)
-        self._preview = ImagePreview(f"##box_prev_{key}", placeholder="先选择图片，然后可拖动或用下方键盘步进微调目标框")
+        self._canvas = InteractiveImageCanvas(
+            f"##box_prev_{key}",
+            title=f"大图精确框选 - {self.label}",
+            placeholder="请先选择图片（左键画框 / 右键平移 / 大图弹窗）",
+        )
         self._dragging = False
         self._drag_start = (0.0, 0.0)
+        self._box_changed_frame = False
 
     def get_value(self) -> dict[str, Any]:
         rgb = self._img_in.get_value()
@@ -602,98 +616,147 @@ class ImageBoxInput(InputWidget):
     def _sync_preview(self) -> None:
         rgb = self._img_in.get_value()
         if rgb is None:
-            self._preview.clear()
+            self._canvas.clear()
         else:
-            self._preview.set_array(_rgb_to_rgba(rgb))
+            self._canvas.set_array(_rgb_to_rgba(rgb))
+            self._canvas.reset_view()
+
+    def _draw_box_overlay(self, dl: Any, ox: float, oy: float, dw: float, dh: float, hovered: bool) -> None:
+        rgb = self._img_in.get_value()
+        if rgb is None:
+            return
+        if hovered and imgui.is_mouse_clicked(imgui.MouseButton_.left):
+            mp = imgui.get_mouse_pos()
+            self._dragging = True
+            self._drag_start = (
+                float(np.clip((mp.x - ox) / max(1.0, dw), 0.0, 1.0)),
+                float(np.clip((mp.y - oy) / max(1.0, dh), 0.0, 1.0)),
+            )
+        if self._dragging:
+            if imgui.is_mouse_down(imgui.MouseButton_.left):
+                mp = imgui.get_mouse_pos()
+                ex = float(np.clip((mp.x - ox) / max(1.0, dw), 0.0, 1.0))
+                ey = float(np.clip((mp.y - oy) / max(1.0, dh), 0.0, 1.0))
+                x0, y0 = min(self._drag_start[0], ex), min(self._drag_start[1], ey)
+                w0, h0 = max(0.02, abs(ex - self._drag_start[0])), max(0.02, abs(ey - self._drag_start[1]))
+                self._nx.set_value(x0)
+                self._ny.set_value(y0)
+                self._nw.set_value(w0)
+                self._nh.set_value(h0)
+                self._box_changed_frame = True
+            else:
+                self._dragging = False
+
+        nx, ny = float(self._nx.get_value()), float(self._ny.get_value())
+        nw, nh = float(self._nw.get_value()), float(self._nh.get_value())
+        x1 = ox + nx * dw
+        y1 = oy + ny * dh
+        x2 = ox + min(1.0, nx + nw) * dw
+        y2 = oy + min(1.0, ny + nh) * dh
+        p0 = imgui.ImVec2(x1, y1)
+        p1 = imgui.ImVec2(x2, y2)
+
+        th = current_theme()
+        # Semi-transparent fill + high-contrast double border + corner handles ON TOP of image
+        dl.add_rect_filled(p0, p1, u32(with_alpha(th.accent, 0.20)), 2.0)
+        dl.add_rect(imgui.ImVec2(x1 - 1, y1 - 1), imgui.ImVec2(x2 + 1, y2 + 1), u32(imgui.ImVec4(0.0, 0.0, 0.0, 0.75)), 2.0, 3.0)
+        dl.add_rect(p0, p1, u32(th.amber), 2.0, 2.2)
+        for cx, cy in ((x1, y1), (x2, y1), (x1, y2), (x2, y2)):
+            dl.add_circle_filled(imgui.ImVec2(cx, cy), 4.0, u32(th.amber))
+
+        ih, iw = rgb.shape[:2]
+        px_w = max(1, int(round(nw * iw)))
+        px_h = max(1, int(round(nh * ih)))
+        tag = f"({int(round(nx * iw))}, {int(round(ny * ih))}) {px_w}x{px_h}"
+        tsz = imgui.calc_text_size(tag)
+        ty = max(oy, y1 - tsz.y - 6.0)
+        dl.add_rect_filled(
+            imgui.ImVec2(x1, ty),
+            imgui.ImVec2(x1 + tsz.x + 8.0, ty + tsz.y + 4.0),
+            u32(imgui.ImVec4(0.0, 0.0, 0.0, 0.78)),
+            3.0,
+        )
+        dl.add_text(imgui.ImVec2(x1 + 4.0, ty + 2.0), u32(th.amber), tag)
+
+    def _render_box_footer_compact(self) -> None:
+        avail_w = imgui.get_content_region_avail().x
+        col_w = max(140.0, (avail_w - 18.0) * 0.25)
+        for idx, sl in enumerate((self._nx, self._ny, self._nw, self._nh)):
+            if idx > 0:
+                imgui.same_line()
+            imgui.begin_group()
+            imgui.push_item_width(col_w)
+            imgui.begin_child(f"##bf_{idx}_{self.key}", imgui.ImVec2(col_w, 54.0), imgui.ChildFlags_.none)
+            if sl.render():
+                self._box_changed_frame = True
+            imgui.end_child()
+            imgui.pop_item_width()
+            imgui.end_group()
 
     def render(self) -> bool:
+        self._box_changed_frame = False
         changed = False
         imgui.push_id(f"img_box_{self.key}")
-        imgui.text(self.label)
-        if imgui.button("选择图片"):
-            dialogs = current_dialogs()
-            if dialogs is not None:
-                dialogs.open_file(
-                    "选择图片",
-                    filters=["Images", "*.png *.jpg *.jpeg *.bmp *.webp", "All Files", "*"],
-                    callback=lambda p: self.set_value(p) if p else None,
-                )
-        imgui.same_line()
-        if imgui.button("粘贴剪贴板"):
-            if self._img_in.paste_from_clipboard():
-                self._sync_preview()
-                changed = True
-
-        # Render image + overlay box + mouse drag
-        cursor = imgui.get_cursor_screen_pos()
-        avail_w = max(120.0, imgui.get_content_region_avail().x)
-        self._preview.render(width=avail_w, height=self.preview_height)
-        rgb = self._img_in.get_value()
-        if rgb is not None:
-            ih, iw = rgb.shape[:2]
-            pad = 8.0
-            box_w = max(1.0, avail_w - pad * 2)
-            box_h = max(1.0, self.preview_height - pad * 2)
-            sc = min(box_w / iw, box_h / ih)
-            dw, dh = iw * sc, ih * sc
-            ox = cursor.x + (avail_w - dw) * 0.5
-            oy = cursor.y + (self.preview_height - dh) * 0.5
-
-            if imgui.is_item_hovered() and imgui.is_mouse_clicked(imgui.MouseButton_.left):
-                mp = imgui.get_mouse_pos()
-                self._dragging = True
-                self._drag_start = (
-                    float(np.clip((mp.x - ox) / dw, 0.0, 1.0)),
-                    float(np.clip((mp.y - oy) / dh, 0.0, 1.0)),
-                )
-            if self._dragging:
-                if imgui.is_mouse_down(imgui.MouseButton_.left):
-                    mp = imgui.get_mouse_pos()
-                    ex = float(np.clip((mp.x - ox) / dw, 0.0, 1.0))
-                    ey = float(np.clip((mp.y - oy) / dh, 0.0, 1.0))
-                    x0, y0 = min(self._drag_start[0], ex), min(self._drag_start[1], ey)
-                    w0, h0 = max(0.04, abs(ex - self._drag_start[0])), max(0.04, abs(ey - self._drag_start[1]))
-                    self._nx.set_value(x0)
-                    self._ny.set_value(y0)
-                    self._nw.set_value(w0)
-                    self._nh.set_value(h0)
+        try:
+            imgui.text(self.label)
+            if imgui.button("选择图片"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.open_file(
+                        "选择图片",
+                        filters=["Images", "*.png *.jpg *.jpeg *.bmp *.webp", "All Files", "*"],
+                        callback=lambda p: self.set_value(p) if p else None,
+                    )
+            imgui.same_line()
+            if imgui.button("粘贴剪贴板"):
+                if self._img_in.paste_from_clipboard():
+                    self._sync_preview()
                     changed = True
-                else:
-                    self._dragging = False
 
-            nx, ny = float(self._nx.get_value()), float(self._ny.get_value())
-            nw, nh = float(self._nw.get_value()), float(self._nh.get_value())
-            p0 = imgui.ImVec2(ox + nx * dw, oy + ny * dh)
-            p1 = imgui.ImVec2(ox + min(1.0, nx + nw) * dw, oy + min(1.0, ny + nh) * dh)
-            dl = imgui.get_window_draw_list()
-            dl.add_rect_filled(p0, p1, u32(with_alpha(current_theme().accent, 0.18)), 2.0)
-            dl.add_rect(p0, p1, u32(current_theme().accent), 2.0, 2.0)
+            self._canvas.render_toolbar(hint_text="左键画框 / 右键平移 / 滚轮缩放")
+            self._canvas.render_canvas(
+                width=0.0,
+                height=self.preview_height,
+                allow_left_pan=False,
+                on_overlay=self._draw_box_overlay,
+            )
+            self._canvas.render_popout_modal(
+                allow_left_pan=False,
+                hint_text="左键拖动画框 | 右键/中键拖动平移 | 滚轮缩放",
+                on_overlay=self._draw_box_overlay,
+                footer_fn=self._render_box_footer_compact,
+            )
 
-        # Keyboard-friendly fine-tuning controls
-        if imgui.tree_node("精确坐标微调（键盘步进）"):
-            changed |= self._nx.render()
-            changed |= self._ny.render()
-            changed |= self._nw.render()
-            changed |= self._nh.render()
-            imgui.tree_pop()
-
-        imgui.pop_id()
-        return changed
+            # Keyboard-friendly fine-tuning controls
+            if imgui.tree_node("精确坐标微调（键盘步进）"):
+                changed |= self._nx.render()
+                changed |= self._ny.render()
+                changed |= self._nw.render()
+                changed |= self._nh.render()
+                imgui.tree_pop()
+        finally:
+            imgui.pop_id()
+        return changed or self._box_changed_frame
 
     def dispose(self) -> None:
         self._img_in.dispose()
-        self._preview.destroy()
+        self._canvas.destroy()
 
 
 class ImagePointInput(InputWidget):
-    """Image + interactive foreground(left-click) / background(right-click) prompt points."""
+    """Image + interactive foreground(left-click) / background(Shift+left-click) prompt points with zoom/pan & popout."""
 
     def __init__(self, key: str, label: str = "输入图片与提示点", *, preview_height: float = 240.0) -> None:
         super().__init__(key, label)
         self._img_in = ImageInput(f"{key}_img", label=label, preview_height=1.0)
-        self._preview = ImagePreview(f"##pt_prev_{key}", placeholder="选图后：左键添加前景点(绿)，右键添加背景点(红)")
+        self._canvas = InteractiveImageCanvas(
+            f"##pt_prev_{key}",
+            title=f"大图精确标点 - {self.label}",
+            placeholder="选图后：左键前景点(绿)，Shift+左键背景点(红)，右键拖动平移",
+        )
         self.preview_height = preview_height
         self._points: list[tuple[float, float, int]] = []  # normalized (nx, ny, label)
+        self._pt_changed_frame = False
 
     def get_value(self) -> dict[str, Any]:
         rgb = self._img_in.get_value()
@@ -708,70 +771,73 @@ class ImagePointInput(InputWidget):
             self._img_in.set_value(value)
             rgb = self._img_in.get_value()
             if rgb is not None:
-                self._preview.set_array(_rgb_to_rgba(rgb))
+                self._canvas.set_array(_rgb_to_rgba(rgb))
+                self._canvas.reset_view()
             else:
-                self._preview.clear()
+                self._canvas.clear()
+
+    def _draw_points_overlay(self, dl: Any, ox: float, oy: float, dw: float, dh: float, hovered: bool) -> None:
+        if hovered and imgui.is_mouse_clicked(imgui.MouseButton_.left):
+            mp = imgui.get_mouse_pos()
+            nx = (mp.x - ox) / max(1.0, dw)
+            ny = (mp.y - oy) / max(1.0, dh)
+            if 0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0:
+                lbl = 0 if imgui.get_io().key_shift else 1
+                self._points.append((float(nx), float(ny), lbl))
+                self._pt_changed_frame = True
+        th = current_theme()
+        for nx, ny, lbl in self._points:
+            cx, cy = ox + nx * dw, oy + ny * dh
+            col = u32(th.green if lbl == 1 else th.red)
+            dl.add_circle_filled(imgui.ImVec2(cx, cy), 5.5, col)
+            dl.add_circle(imgui.ImVec2(cx, cy), 6.5, u32(th.text_on_accent), 12, 1.5)
 
     def render(self) -> bool:
+        self._pt_changed_frame = False
         changed = False
         imgui.push_id(f"img_pt_{self.key}")
-        imgui.text(self.label)
-        if imgui.button("选择图片"):
-            dialogs = current_dialogs()
-            if dialogs is not None:
-                dialogs.open_file(
-                    "选择图片",
-                    filters=["Images", "*.png *.jpg *.jpeg *.bmp *.webp", "All Files", "*"],
-                    callback=lambda p: self.set_value(p) if p else None,
-                )
-        imgui.same_line()
-        if imgui.button("撤销点") and self._points:
-            self._points.pop()
-            changed = True
-        imgui.same_line()
-        if imgui.button("清空点") and self._points:
-            self._points.clear()
-            changed = True
+        try:
+            imgui.text(self.label)
+            if imgui.button("选择图片"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.open_file(
+                        "选择图片",
+                        filters=["Images", "*.png *.jpg *.jpeg *.bmp *.webp", "All Files", "*"],
+                        callback=lambda p: self.set_value(p) if p else None,
+                    )
+            imgui.same_line()
+            if imgui.button("撤销点") and self._points:
+                self._points.pop()
+                changed = True
+            imgui.same_line()
+            if imgui.button("清空点") and self._points:
+                self._points.clear()
+                changed = True
 
-        cursor = imgui.get_cursor_screen_pos()
-        avail_w = max(120.0, imgui.get_content_region_avail().x)
-        self._preview.render(width=avail_w, height=self.preview_height)
-        rgb = self._img_in.get_value()
-        if rgb is not None:
-            ih, iw = rgb.shape[:2]
-            pad = 8.0
-            sc = min(max(1.0, avail_w - pad * 2) / iw, max(1.0, self.preview_height - pad * 2) / ih)
-            dw, dh = iw * sc, ih * sc
-            ox = cursor.x + (avail_w - dw) * 0.5
-            oy = cursor.y + (self.preview_height - dh) * 0.5
-            if imgui.is_item_hovered():
-                mp = imgui.get_mouse_pos()
-                nx = (mp.x - ox) / dw
-                ny = (mp.y - oy) / dh
-                if 0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0:
-                    if imgui.is_mouse_clicked(imgui.MouseButton_.left):
-                        self._points.append((float(nx), float(ny), 1))
-                        changed = True
-                    elif imgui.is_mouse_clicked(imgui.MouseButton_.right):
-                        self._points.append((float(nx), float(ny), 0))
-                        changed = True
-            dl = imgui.get_window_draw_list()
-            th = current_theme()
-            for nx, ny, lbl in self._points:
-                cx, cy = ox + nx * dw, oy + ny * dh
-                col = u32(th.green if lbl == 1 else th.red)
-                dl.add_circle_filled(imgui.ImVec2(cx, cy), 5.5, col)
-                dl.add_circle(imgui.ImVec2(cx, cy), 6.5, u32(th.text_on_accent), 12, 1.5)
-        imgui.pop_id()
-        return changed
+            self._canvas.render_toolbar(hint_text="左键前景(绿) / Shift+左键背景(红) / 右键平移")
+            self._canvas.render_canvas(
+                width=0.0,
+                height=self.preview_height,
+                allow_left_pan=False,
+                on_overlay=self._draw_points_overlay,
+            )
+            self._canvas.render_popout_modal(
+                allow_left_pan=False,
+                hint_text="左键前景点(绿) | Shift+左键背景点(红) | 右键拖动平移 | 滚轮缩放",
+                on_overlay=self._draw_points_overlay,
+            )
+        finally:
+            imgui.pop_id()
+        return changed or self._pt_changed_frame
 
     def dispose(self) -> None:
         self._img_in.dispose()
-        self._preview.destroy()
+        self._canvas.destroy()
 
 
 class VideoFrameInput(InputWidget):
-    """Video file loader with keyboard-stepped frame scrubber."""
+    """Video file loader with keyboard-stepped frame scrubber + zoom/pan canvas."""
 
     def __init__(self, key: str, label: str = "输入视频帧", *, preview_height: float = 200.0) -> None:
         super().__init__(key, label)
@@ -781,7 +847,11 @@ class VideoFrameInput(InputWidget):
         self._fps = 30.0
         self._frame_rgb: np.ndarray | None = None
         self._frame_slider = SteppedSlider(f"{key}_f", "帧号 (方向键逐帧步进)", min_val=0, max_val=100, default=0, step=1, is_int=True)
-        self._preview = ImagePreview(f"##vid_prev_{key}", placeholder="请选择视频文件")
+        self._canvas = InteractiveImageCanvas(
+            f"##vid_prev_{key}",
+            title=f"视频帧大图查看 - {self.label}",
+            placeholder="请选择视频文件",
+        )
 
     def _open_video(self, path: str) -> None:
         if not path or not os.path.isfile(path):
@@ -808,7 +878,7 @@ class VideoFrameInput(InputWidget):
             ok, bgr = cap.read()
             if ok and bgr is not None:
                 self._frame_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                self._preview.set_array(_rgb_to_rgba(self._frame_rgb))
+                self._canvas.set_array(_rgb_to_rgba(self._frame_rgb))
         finally:
             cap.release()
 
@@ -828,28 +898,32 @@ class VideoFrameInput(InputWidget):
     def render(self) -> bool:
         changed = False
         imgui.push_id(f"vid_in_{self.key}")
-        imgui.text(self.label)
-        if imgui.button("选择视频"):
-            dialogs = current_dialogs()
-            if dialogs is not None:
-                dialogs.open_file(
-                    "选择视频",
-                    filters=["Videos", "*.mp4 *.avi *.mov *.mkv *.webm", "All Files", "*"],
-                    callback=lambda p: self._open_video(p) if p else None,
-                )
-        if self._path:
-            imgui.same_line()
-            imgui.text_colored(current_theme().text_muted, f"{os.path.basename(self._path)} ({self._total_frames} 帧)")
-        if self._total_frames > 1:
-            if self._frame_slider.render():
-                self._read_frame(int(self._frame_slider.get_value()))
-                changed = True
-        self._preview.render(width=0.0, height=self.preview_height)
-        imgui.pop_id()
+        try:
+            imgui.text(self.label)
+            if imgui.button("选择视频"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.open_file(
+                        "选择视频",
+                        filters=["Videos", "*.mp4 *.avi *.mov *.mkv *.webm", "All Files", "*"],
+                        callback=lambda p: self._open_video(p) if p else None,
+                    )
+            if self._path:
+                imgui.same_line()
+                imgui.text_colored(current_theme().text_muted, f"{os.path.basename(self._path)} ({self._total_frames} 帧)")
+            if self._total_frames > 1:
+                if self._frame_slider.render():
+                    self._read_frame(int(self._frame_slider.get_value()))
+                    changed = True
+            self._canvas.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+            self._canvas.render_canvas(width=0.0, height=self.preview_height, allow_left_pan=True)
+            self._canvas.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
+        finally:
+            imgui.pop_id()
         return changed
 
     def dispose(self) -> None:
-        self._preview.destroy()
+        self._canvas.destroy()
 
 
 class AudioInput(InputWidget):

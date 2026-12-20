@@ -109,11 +109,11 @@ class MeetingDiarizationASRUI(ModelUI):
 
     def build_inputs(self):
         return [
-            AudioInput("audio", label="会议录音（支持拖选局部片段、音视频导入或麦克风录音）", sample_rate=16000),
-            Select("language", label="识别语言（单选）", options=["中文 (zh)", "日语 (ja)"], default=0),
+            AudioInput("audio", label="会议录音", sample_rate=16000, tooltip="支持导入 .wav/.mp3/.m4a/.mp4 等音视频文件，或直接麦克风录音；可在波形上左键拖选局部片段单独处理"),
+            Select("language", label="识别语言", options=["中文 (zh)", "日语 (ja)"], default=0, tooltip="单选会议主要语言（中文或日语）"),
             Select(
                 "asr_backend",
-                label="语音识别引擎",
+                label="识别引擎",
                 options=[
                     "自动择优（日语优先 Whisper > SenseVoice；中文优先 Whisper/SenseVoice > Paraformer）",
                     "Whisper-Large-v3-Turbo（日语/中文最高精度）",
@@ -123,20 +123,21 @@ class MeetingDiarizationASRUI(ModelUI):
                     "仅做说话人分离（跳过语音转文字）",
                 ],
                 default=0,
+                tooltip="日常中/日语会议推荐 SenseVoice-Small（速度快、无复读）；需要对比时可切换 Whisper",
             ),
-            SteppedSlider("num_speakers", label="参会人数 (0 = 自动估计；已知人数时建议填准确值)", min_val=0, max_val=12, default=0, step=1, is_int=True),
-            SteppedSlider("cluster_thresh", label="声纹聚类阈值（自动人数时生效，越大越容易合并，推荐 0.65~0.75）", min_val=0.20, max_val=0.95, default=0.70, step=0.05),
-            SteppedSlider("min_dur_on", label="最短有效发言时长 (秒，调高可过滤碎片段)", min_val=0.10, max_val=2.00, default=0.40, step=0.10),
-            SteppedSlider("pad_sec", label="切片前后上下文缓冲 Padding (秒，防吞字)", min_val=0.00, max_val=0.50, default=0.20, step=0.05),
-            SteppedSlider("merge_gap", label="同说话人短停顿合并阈值 (秒)", min_val=0.00, max_val=1.50, default=0.55, step=0.05),
-            Checkbox("norm_audio", label="自动音量归一化（提升轻声发言识别率）", default=True),
-            SteppedSlider("threads", label="推理线程数", min_val=1, max_val=16, default=4, step=1, is_int=True),
-            ModelPicker("seg_model", label="模型 1：说话人切分 (Pyannote 3.0)", default_key="pyannote_seg_3"),
-            ModelPicker("emb_model", label="模型 2：声纹提取（日语推荐 speaker_titanet / 中文 speaker_campplus）", default_key="speaker_titanet"),
-            ModelPicker("whisper_turbo_model", label="模型 3A：Whisper-Turbo（日语/中文高精度）", default_key="whisper_turbo"),
-            ModelPicker("whisper_small_model", label="模型 3B：Whisper-Small（日语/中文轻量）", default_key="whisper_small"),
-            ModelPicker("sv_model", label="模型 3C：SenseVoice-Small（中/日极速）", default_key="sensevoice_small"),
-            ModelPicker("pf_model", label="模型 3D：Paraformer（中文离线）", default_key="paraformer_asr"),
+            SteppedSlider("num_speakers", label="参会人数", min_val=0, max_val=12, default=0, step=1, is_int=True, tooltip="0 = 自动估计；如果明确知道实际人数（如 2 人对话），填准确数字分离效果最稳"),
+            SteppedSlider("cluster_thresh", label="聚类阈值", min_val=0.20, max_val=0.95, default=0.70, step=0.05, tooltip="仅在参会人数为 0 时生效；数值越大越容易合并，越小分得越细（推荐 0.65~0.75）"),
+            SteppedSlider("min_dur_on", label="最短发言 (秒)", min_val=0.10, max_val=2.00, default=0.40, step=0.10, tooltip="过滤短于此时长的碎片段，适当调高可减少短应答干扰"),
+            SteppedSlider("pad_sec", label="切片缓冲 (秒)", min_val=0.00, max_val=0.50, default=0.20, step=0.05, tooltip="每段发言前后额外保留的上下文时间，防止句首或句尾吞字"),
+            SteppedSlider("merge_gap", label="合并间隔 (秒)", min_val=0.00, max_val=1.50, default=0.55, step=0.05, tooltip="同一说话人相邻两句停顿小于此值时自动合并为一段"),
+            Checkbox("norm_audio", label="自动音量归一化", default=True, tooltip="放大较轻的说话声音，提升远场或轻声发言的识别率"),
+            SteppedSlider("threads", label="推理线程数", min_val=1, max_val=16, default=4, step=1, is_int=True, tooltip="CPU 推理线程数，建议设为 4~8"),
+            ModelPicker("seg_model", label="切分模型", default_key="pyannote_seg_3", tooltip="模型 1：Pyannote 3.0 说话人切分模型"),
+            ModelPicker("emb_model", label="声纹模型", default_key="speaker_titanet", tooltip="模型 2：声纹提取模型（日语/多语种推荐 speaker_titanet，中文推荐 speaker_campplus）"),
+            ModelPicker("whisper_turbo_model", label="Whisper-Turbo", default_key="whisper_turbo", tooltip="模型 3A：Whisper-Large-v3-Turbo（中/日）"),
+            ModelPicker("whisper_small_model", label="Whisper-Small", default_key="whisper_small", tooltip="模型 3B：Whisper-Small 轻量版（中/日）"),
+            ModelPicker("sv_model", label="SenseVoice", default_key="sensevoice_small", tooltip="模型 3C：SenseVoice-Small（中/日极速，推荐）"),
+            ModelPicker("pf_model", label="Paraformer", default_key="paraformer_asr", tooltip="模型 3D：Paraformer 本地离线中文 ASR"),
         ]
 
     def build_outputs(self):

@@ -23,20 +23,22 @@ class RMBGVideoMattingUI(ModelUI):
         return [
             VideoFrameInput(
                 "media",
-                label="输入视频（选片段）或静态图片",
+                label="输入视频/图片",
                 preview_height=380.0,
                 enable_range=True,
                 enable_box=False,
                 allow_image=True,
+                tooltip="支持静态图片透明抠图，或选择视频片段逐帧背景替换",
             ),
             Select(
                 "bg_mode",
-                label="视频背景合成模式",
+                label="背景合成",
                 options=["背景虚化 (人像景深)", "绿幕背景 (#00B140)", "纯黑背景", "前景热力图叠加"],
                 default=0,
+                tooltip="选择抠图后替换的新背景样式",
             ),
-            SteppedSlider("frame_step", label="视频抽帧步长", min_val=1, max_val=10, default=1, step=1, is_int=True),
-            SteppedSlider("max_frames", label="视频最大处理帧数上限", min_val=5, max_val=240, default=60, step=5, is_int=True),
+            SteppedSlider("frame_step", label="抽帧步长", min_val=1, max_val=10, default=1, step=1, is_int=True, tooltip="视频处理抽帧步长，1 = 逐帧"),
+            SteppedSlider("max_frames", label="最大处理帧数", min_val=5, max_val=240, default=60, step=5, is_int=True, tooltip="单次视频分割处理的最大帧数上限"),
         ]
 
     def build_outputs(self):

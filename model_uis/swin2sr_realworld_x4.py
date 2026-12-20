@@ -86,12 +86,12 @@ class TiledSuperResUI(ModelUI):
 
     def build_inputs(self):
         return [
-            ImageInput("image", label="输入低清 / 模糊图片", allow_camera=True, preview_height=380.0),
-            Checkbox("enable_tiling", label="启用分块处理 (Tiling，大图防爆显存/卡顿)", default=True),
-            SteppedSlider("tile_size", label="分块大小 (px，越大越快但显存占用越高)", min_val=64, max_val=1024, default=self.default_tile_size, step=32, is_int=True),
-            SteppedSlider("tile_overlap", label="分块重叠羽化像素 (Overlap，消除拼缝)", min_val=0, max_val=64, default=16, step=4, is_int=True),
-            Checkbox("keep_orig_size", label="仅做画质修复（放大后缩回原分辨率，不增大尺寸）", default=False),
-            SteppedSlider("blend", label="清晰化混合强度 (1.0 = 100% 修复图)", min_val=0.10, max_val=1.00, default=1.00, step=0.05),
+            ImageInput("image", label="输入图片", allow_camera=True, preview_height=380.0, tooltip="选择或 Ctrl+V 粘贴需要清晰化/放大的低清图片"),
+            Checkbox("enable_tiling", label="启用分块处理", default=True, tooltip="开启后按块切分推理再羽化拼接，避免大图爆显存或卡顿"),
+            SteppedSlider("tile_size", label="分块大小 (px)", min_val=64, max_val=1024, default=self.default_tile_size, step=32, is_int=True, tooltip="每块边长（像素）；越大速度越快但显存占用越高"),
+            SteppedSlider("tile_overlap", label="重叠羽化 (px)", min_val=0, max_val=64, default=16, step=4, is_int=True, tooltip="相邻分块的重叠融合像素，消除拼接缝隙"),
+            Checkbox("keep_orig_size", label="保持原分辨率", default=False, tooltip="仅做画质修复：超分放大后缩回原尺寸，不增大图片像素"),
+            SteppedSlider("blend", label="混合强度", min_val=0.10, max_val=1.00, default=1.00, step=0.05, tooltip="1.0 = 100% 使用修复结果；调低可与原图融合减弱锐化感"),
         ]
 
     def build_outputs(self):

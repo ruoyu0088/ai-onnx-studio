@@ -70,34 +70,37 @@ class YuNetFaceUI(ModelUI):
         return [
             Select(
                 "face_mode",
-                label="人脸跟踪模式",
+                label="跟踪模式",
                 options=[
                     "检测并跟踪全部人脸 (多人 MOT)",
                     "锁定特定人脸跟踪 (支持外部人脸照片)",
                 ],
                 default=0,
+                tooltip="多人 MOT 为所有脸分配稳定 ID；锁定模式只跟踪/打码指定人物",
             ),
             VideoFrameInput(
                 "media",
-                label="输入视频（选帧预览 + 设置处理片段）或静态图片",
+                label="输入视频/图片",
                 preview_height=380.0,
                 enable_range=True,
                 enable_box=False,
                 allow_image=True,
+                tooltip="支持视频文件选帧与设定处理片段，也兼容静态图片",
             ),
             ImageInput(
                 "ref_face",
-                label="目标人脸参考照片（锁定模式使用；留空则自动锁定首帧最大人脸）",
+                label="参考人脸照片",
                 allow_camera=True,
                 preview_height=220.0,
+                tooltip="锁定特定人脸模式使用；留空则自动锁定视频首帧面积最大的人脸",
             ),
-            SteppedSlider("conf", label="人脸检测置信度阈值", min_val=0.10, max_val=0.95, default=0.55, step=0.05),
-            SteppedSlider("match_thresh", label="特定人脸外观匹配阈值", min_val=0.35, max_val=0.95, default=0.58, step=0.05),
-            Checkbox("show_kps", label="绘制五官关键点", default=True),
-            Checkbox("mosaic", label="对跟踪到的人脸打马赛克", default=False),
-            SteppedSlider("mosaic_block", label="马赛克块大小", min_val=6, max_val=48, default=16, step=2, is_int=True),
-            SteppedSlider("frame_step", label="视频抽帧步长 (1=逐帧)", min_val=1, max_val=10, default=1, step=1, is_int=True),
-            SteppedSlider("max_frames", label="视频最大处理帧数上限", min_val=10, max_val=600, default=180, step=10, is_int=True),
+            SteppedSlider("conf", label="检测阈值", min_val=0.10, max_val=0.95, default=0.55, step=0.05, tooltip="人脸检测置信度阈值，调低可检出更小或侧脸"),
+            SteppedSlider("match_thresh", label="外观匹配阈值", min_val=0.35, max_val=0.95, default=0.58, step=0.05, tooltip="锁定特定人脸时的外观相似度阈值"),
+            Checkbox("show_kps", label="绘制五官关键点", default=True, tooltip="在人脸上标出双眼、鼻尖与嘴角 5 个关键点"),
+            Checkbox("mosaic", label="人脸打马赛克", default=False, tooltip="对跟踪到的人脸区域自动打码"),
+            SteppedSlider("mosaic_block", label="马赛克块大小", min_val=6, max_val=48, default=16, step=2, is_int=True, tooltip="像素块尺寸，越大打码越粗"),
+            SteppedSlider("frame_step", label="抽帧步长", min_val=1, max_val=10, default=1, step=1, is_int=True, tooltip="1 = 逐帧处理；调大可加快预览"),
+            SteppedSlider("max_frames", label="最大处理帧数", min_val=10, max_val=600, default=180, step=10, is_int=True, tooltip="单次视频处理的最大帧数上限"),
         ]
 
     def build_outputs(self):

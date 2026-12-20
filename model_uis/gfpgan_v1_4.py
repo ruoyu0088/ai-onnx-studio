@@ -43,7 +43,7 @@ class GFPGANFaceRestoreUI(ModelUI):
 
     def build_inputs(self):
         return [
-            ImageInput("image", label="输入含人脸的模糊照片 / 老照片", allow_camera=True, preview_height=380.0),
+            ImageInput("image", label="输入图片", allow_camera=True, preview_height=380.0, tooltip="选择或粘贴含模糊人脸的照片或老照片"),
             Select(
                 "mode",
                 label="修复模式",
@@ -52,9 +52,10 @@ class GFPGANFaceRestoreUI(ModelUI):
                     "整张图直接作为人脸修复（适合已裁切大头照）",
                 ],
                 default=0,
+                tooltip="整图模式会自动用本地 YuNet 定位所有人脸并柔边融合回原图",
             ),
-            SteppedSlider("face_conf", label="人脸检测置信度阈值", min_val=0.20, max_val=0.95, default=0.55, step=0.05),
-            SteppedSlider("blend", label="修复融合强度 (1.0 = 完全修复)", min_val=0.10, max_val=1.00, default=0.90, step=0.05),
+            SteppedSlider("face_conf", label="检测阈值", min_val=0.20, max_val=0.95, default=0.55, step=0.05, tooltip="YuNet 人脸检测置信度阈值，漏检人脸时可调低"),
+            SteppedSlider("blend", label="融合强度", min_val=0.10, max_val=1.00, default=0.90, step=0.05, tooltip="1.0 = 完全使用修复后的人脸；适当调低更自然"),
         ]
 
     def build_outputs(self):

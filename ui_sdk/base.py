@@ -192,23 +192,24 @@ SDK_LLM_DOCS = """## `ui_sdk` 声明式 UI 库使用说明
 2. `run(self, ctx, inputs)` 会自动在后台线程执行，请直接写同步推理代码并返回一个 `dict`，其 key 与 `build_outputs()` 中定义的组件 key 对应。
 3. `ctx` 提供：`ctx.ort_session`（`onnxruntime.InferenceSession`，若类属性 `needs_ort_session = False` 则为 `None`）、`ctx.model_path`、`ctx.model_dir`、`ctx.path_in_dir("文件名")`、`ctx.spec`、`ctx.get_cache(k)` / `ctx.set_cache(k, v)`、多模型接口 `ctx.get_model(key)` / `ctx.get_session(key)`，以及长循环进度与取消接口 `ctx.report_progress(0.0~1.0, "说明")`、`ctx.is_cancelled` / `ctx.check_cancelled()`。
 4. 数值调节控件请优先使用 `SteppedSlider` 或 `NumberInput`（内置滑块+精确输入框+键盘方向键步进，对鼠标友好）。
+5. **标签与悬停提示规范（重要）**：输入组件采用「左标签 + 右控件」同行排版，因此每个组件的 `label` 必须**简短精炼（2~8 个字）**，不要把括号补充说明塞进 `label`；所有详细解释、参数建议或操作说明请一律写在 `tooltip="..."` 参数中，供用户鼠标悬停时查看。
 
-### 可用输入组件 (`from ui_sdk import ...`)
-- `ImageInput(key, label="", allow_camera=True)` -> 返回 `np.ndarray` (H, W, 3) uint8 **RGB**，未选图时为 `None`
-- `ImageBoxInput(key, label="")` -> 返回 `{"image": rgb_ndarray | None, "box": (x, y, w, h), "norm_box": (nx, ny, nw, nh)}`
-- `ImageMaskPaintInput(key, label="")` -> 交互式画笔涂抹遮罩（支持缩放/平移/大图弹窗/自动提取浅色半透明水印 Mask），返回 `{"image": rgb_ndarray | None, "mask": uint8_2d_0_or_255 | None}`
-- `ImagePointInput(key, label="")` -> 返回 `{"image": rgb_ndarray | None, "points": [(x, y, label_int), ...]}`（label_int: 1=前景, 0=背景）
-- `VideoFrameInput(key, label="", enable_range=True, enable_box=False, allow_image=True)` -> 支持视频文件选帧/选处理片段、也兼容静态图片，返回 `{"frame": rgb_ndarray | None, "is_video": bool, "frame_idx": int, "start_frame": int, "end_frame": int, "fps": float, "path": str, "total_frames": int, "box": (x,y,w,h), "norm_box": (nx,ny,nw,nh)}`
-- `AudioInput(key, label="", sample_rate=16000)` -> 返回 `{"samples": float32_1d | None, "sample_rate": int, "path": str}`（支持选文件与麦克风录音）
-- `TextInput(key, label="", default="", hint="")` -> 返回 `str`
-- `MultilineTextInput(key, label="", default="", hint="", height=100.0)` -> 返回 `str`
-- `SteppedSlider(key, label="", min_val=0.0, max_val=1.0, default=0.5, step=0.05, is_int=False, fmt="%.2f")` -> 返回 `float` 或 `int`
-- `NumberInput(key, label="", default=0.0, min_val=None, max_val=None, step=1.0, is_int=False)` -> 返回 `float` 或 `int`
-- `Checkbox(key, label="", default=False)` -> 返回 `bool`
-- `Select(key, label="", options=["a", "b"], default=0)` -> 返回选中的字符串 `str`
-- `FileInput(key, label="", mode="file", filters=None)` -> 返回文件路径 `str`
-- `ModelPicker(key, label="", default_key="", filter_task="")` -> 从本地模型库选择一个模型，返回其 `model_key: str`（用于多模型管线）
-- `RawTensorInput(key, label="", shape=[1, 3, 224, 224], dtype="float32")` -> 返回 `np.ndarray`
+### 可用输入组件 (`from ui_sdk import ...`，全部支持 `tooltip=""` 悬停提示)
+- `ImageInput(key, label="", allow_camera=True, tooltip="")` -> 返回 `np.ndarray` (H, W, 3) uint8 **RGB**，未选图时为 `None`
+- `ImageBoxInput(key, label="", tooltip="")` -> 返回 `{"image": rgb_ndarray | None, "box": (x, y, w, h), "norm_box": (nx, ny, nw, nh)}`
+- `ImageMaskPaintInput(key, label="", tooltip="")` -> 交互式画笔涂抹遮罩（支持缩放/平移/大图弹窗/自动提取浅色半透明水印 Mask），返回 `{"image": rgb_ndarray | None, "mask": uint8_2d_0_or_255 | None}`
+- `ImagePointInput(key, label="", tooltip="")` -> 返回 `{"image": rgb_ndarray | None, "points": [(x, y, label_int), ...]}`（label_int: 1=前景, 0=背景）
+- `VideoFrameInput(key, label="", enable_range=True, enable_box=False, allow_image=True, tooltip="")` -> 支持视频文件选帧/选处理片段、也兼容静态图片，返回 `{"frame": rgb_ndarray | None, "is_video": bool, "frame_idx": int, "start_frame": int, "end_frame": int, "fps": float, "path": str, "total_frames": int, "box": (x,y,w,h), "norm_box": (nx,ny,nw,nh)}`
+- `AudioInput(key, label="", sample_rate=16000, tooltip="")` -> 返回 `{"samples": float32_1d | None, "sample_rate": int, "path": str}`（支持音视频文件导入、麦克风录音与波形局部框选）
+- `TextInput(key, label="", default="", hint="", tooltip="")` -> 返回 `str`
+- `MultilineTextInput(key, label="", default="", hint="", height=100.0, tooltip="")` -> 返回 `str`
+- `SteppedSlider(key, label="", min_val=0.0, max_val=1.0, default=0.5, step=0.05, is_int=False, fmt="%.2f", tooltip="")` -> 返回 `float` 或 `int`
+- `NumberInput(key, label="", default=0.0, min_val=None, max_val=None, step=1.0, is_int=False, tooltip="")` -> 返回 `float` 或 `int`
+- `Checkbox(key, label="", default=False, tooltip="")` -> 返回 `bool`
+- `Select(key, label="", options=["a", "b"], default=0, tooltip="")` -> 返回选中的字符串 `str`
+- `FileInput(key, label="", mode="file", filters=None, tooltip="")` -> 返回文件路径 `str`
+- `ModelPicker(key, label="", default_key="", filter_task="", tooltip="")` -> 从本地模型库选择一个模型，返回其 `model_key: str`（用于多模型管线）
+- `RawTensorInput(key, label="", shape=[1, 3, 224, 224], dtype="float32", tooltip="")` -> 返回 `np.ndarray`
 
 ### 可用输出组件 (`from ui_sdk import ...`)
 - `ImageOutput(key, label="")` -> 接收 `rgb_ndarray` (H,W,3 uint8) 或 `(原图_rgb, 结果图_rgb)` 元组（支持缩放/平移/大图弹窗/对比与保存 PNG）
@@ -236,8 +237,8 @@ class CustomModelUI(ModelUI):
 
     def build_inputs(self):
         return [
-            ImageInput("image", label="输入图片"),
-            SteppedSlider("conf", label="置信度阈值", min_val=0.1, max_val=0.95, default=0.5, step=0.05),
+            ImageInput("image", label="输入图片", tooltip="选择本地图片、Ctrl+V 粘贴剪贴板或摄像头抓拍"),
+            SteppedSlider("conf", label="置信度阈值", min_val=0.1, max_val=0.95, default=0.5, step=0.05, tooltip="低于此置信度的检测框将被过滤"),
         ]
 
     def build_outputs(self):

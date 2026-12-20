@@ -21,10 +21,10 @@ class SenseVoiceASRUI(ModelUI):
 
     def build_inputs(self):
         return [
-            AudioInput("audio", label="语音输入（支持 .wav/.mp3/.m4a/.mp4 或麦克风录音）", sample_rate=16000),
-            Select("language", label="识别语言", options=["中文 (zh)", "日语 (ja)", "自动检测 (auto)"], default=0),
-            Checkbox("use_itn", label="启用数字与标点规范化 (ITN)", default=True),
-            SteppedSlider("threads", label="推理线程数", min_val=1, max_val=16, default=4, step=1, is_int=True),
+            AudioInput("audio", label="语音输入", sample_rate=16000, tooltip="支持 .wav/.mp3/.m4a/.mp4 导入、麦克风录音与波形局部选区"),
+            Select("language", label="识别语言", options=["中文 (zh)", "日语 (ja)", "自动检测 (auto)"], default=0, tooltip="指定识别语种或自动检测"),
+            Checkbox("use_itn", label="标点与数字规范化", default=True, tooltip="自动添加标点并将口语数字转为阿拉伯数字 (ITN)"),
+            SteppedSlider("threads", label="推理线程数", min_val=1, max_val=16, default=4, step=1, is_int=True, tooltip="CPU 推理线程数"),
         ]
 
     def build_outputs(self):

@@ -20,9 +20,9 @@ class ParaformerASRUI(ModelUI):
 
     def build_inputs(self):
         return [
-            AudioInput("audio", label="语音输入（支持麦克风录音或 .wav/.pcm）", sample_rate=16000),
-            SteppedSlider("threads", label="推理线程数", min_val=1, max_val=16, default=4, step=1, is_int=True),
-            SteppedSlider("max_chars", label="每行最大字数", min_val=6, max_val=36, default=16, step=2, is_int=True),
+            AudioInput("audio", label="语音输入", sample_rate=16000, tooltip="支持导入音视频文件、麦克风录音及波形局部框选"),
+            SteppedSlider("threads", label="推理线程数", min_val=1, max_val=16, default=4, step=1, is_int=True, tooltip="CPU 推理线程数"),
+            SteppedSlider("max_chars", label="每行字数", min_val=6, max_val=36, default=16, step=2, is_int=True, tooltip="字幕自动换行切分时的每行最大字符数"),
         ]
 
     def build_outputs(self):

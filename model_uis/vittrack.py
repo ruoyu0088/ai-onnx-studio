@@ -85,32 +85,35 @@ class ViTTrackUI(ModelUI):
         return [
             Select(
                 "track_mode",
-                label="跟踪场景模式",
+                label="跟踪模式",
                 options=[
                     "视频内框选跟踪 (SOT)",
                     "外部参考图 → 视频查找跟踪 (跨图)",
                 ],
                 default=0,
+                tooltip="SOT 在视频当前帧直接画框跟踪；跨图模式从外部参考图框选物体并在视频中全局查找跟踪",
             ),
             VideoFrameInput(
                 "media",
-                label="目标视频（选帧/画框 + 设置处理片段）或静态图片",
+                label="目标视频/图片",
                 preview_height=380.0,
                 enable_range=True,
                 enable_box=True,
                 allow_image=True,
+                tooltip="选择视频文件后可挑帧画框并设定起始~结束处理片段，也兼容静态图片",
             ),
             ImageBoxInput(
                 "ref_image",
-                label="外部参考图与物体框（仅「外部参考图 → 视频查找跟踪」模式需要）",
+                label="外部参考图",
                 preview_height=320.0,
+                tooltip="仅「外部参考图 → 视频查找跟踪」模式需要：选择参考图并框出要查找的物体",
             ),
-            SteppedSlider("frame_step", label="抽帧步长 (1=逐帧处理)", min_val=1, max_val=10, default=1, step=1, is_int=True),
-            SteppedSlider("score_thresh", label="跟踪锁定阈值", min_val=0.10, max_val=0.95, default=0.38, step=0.05),
-            SteppedSlider("reloc_thresh", label="跨图/重定位匹配阈值", min_val=0.35, max_val=0.95, default=0.60, step=0.05),
-            Checkbox("auto_reloc", label="跟丢后自动全局重找目标", default=True),
-            Checkbox("draw_trail", label="绘制目标运动轨迹线", default=True),
-            SteppedSlider("max_frames", label="单次最大处理帧数上限", min_val=10, max_val=600, default=180, step=10, is_int=True),
+            SteppedSlider("frame_step", label="抽帧步长", min_val=1, max_val=10, default=1, step=1, is_int=True, tooltip="1 = 逐帧处理；调大可加快长视频预览速度"),
+            SteppedSlider("score_thresh", label="锁定阈值", min_val=0.10, max_val=0.95, default=0.38, step=0.05, tooltip="低于此跟踪得分时判定为目标丢失"),
+            SteppedSlider("reloc_thresh", label="重定位阈值", min_val=0.35, max_val=0.95, default=0.60, step=0.05, tooltip="跨图查找或跟丢后全局重定位的相似度门槛"),
+            Checkbox("auto_reloc", label="跟丢自动重找", default=True, tooltip="目标离开画面或遮挡丢失后，自动在后续帧重新全局搜索"),
+            Checkbox("draw_trail", label="绘制轨迹线", default=True, tooltip="在输出视频上绘制目标中心点运动轨迹"),
+            SteppedSlider("max_frames", label="最大处理帧数", min_val=10, max_val=600, default=180, step=10, is_int=True, tooltip="单次推理最多处理的帧数上限，防止长视频耗时过久"),
         ]
 
     def build_outputs(self):

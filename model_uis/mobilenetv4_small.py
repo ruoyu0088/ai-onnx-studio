@@ -17,8 +17,8 @@ class MobileNetV4ClassifierUI(ModelUI):
 
     def build_inputs(self):
         return [
-            ImageInput("image", label="输入图片", allow_camera=True),
-            SteppedSlider("topk", label="显示 Top-K 数量", min_val=1, max_val=15, default=5, step=1, is_int=True),
+            ImageInput("image", label="输入图片", allow_camera=True, tooltip="选择本地图片、Ctrl+V 粘贴剪贴板或摄像头抓拍"),
+            SteppedSlider("topk", label="Top-K 数量", min_val=1, max_val=15, default=5, step=1, is_int=True, tooltip="展示概率最高的前 K 个 ImageNet 分类结果"),
         ]
 
     def build_outputs(self):

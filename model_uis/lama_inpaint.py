@@ -73,10 +73,10 @@ class LaMaInpaintUI(ModelUI):
 
     def build_inputs(self):
         return [
-            ImageMaskPaintInput("paint", label="输入图片与水印/杂物遮罩（支持自动提取与画笔微调）", preview_height=380.0),
-            SteppedSlider("dilate_px", label="遮罩边缘外扩像素（覆盖半透明晕边）", min_val=0, max_val=20, default=4, step=1, is_int=True),
-            SteppedSlider("feather_px", label="边缘羽化融合半径 (px)", min_val=0, max_val=15, default=3, step=1, is_int=True),
-            Checkbox("keep_unmasked", label="未涂抹区域保持 100% 原图分辨率（推荐）", default=True),
+            ImageMaskPaintInput("paint", label="图片与遮罩", preview_height=380.0, tooltip="左键涂抹需消除区域、Shift+左键擦除，或点击一键自动提取半透明水印 Mask"),
+            SteppedSlider("dilate_px", label="遮罩外扩 (px)", min_val=0, max_val=20, default=4, step=1, is_int=True, tooltip="将涂抹遮罩向外扩张若干像素，避免半透明边缘残留"),
+            SteppedSlider("feather_px", label="边缘羽化 (px)", min_val=0, max_val=15, default=3, step=1, is_int=True, tooltip="修复区域边缘高斯羽化过渡半径"),
+            Checkbox("keep_unmasked", label="未遮罩区无损保留", default=True, tooltip="仅替换遮罩区域像素，其余区域 100% 保持原图分辨率"),
         ]
 
     def build_outputs(self):

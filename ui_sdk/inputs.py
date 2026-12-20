@@ -39,7 +39,7 @@ def _clamp(val: float, lo: float | None, hi: float | None) -> float:
     return val
 
 
-def _render_inline_label(label: str, hint: str = "", *, label_frac: float = 0.36) -> float:
+def _render_inline_label(label: str, hint: str = "", *, label_frac: float = 0.25) -> float:
     """Render a frame-aligned left label on the same row and return remaining width for the control.
 
     Falls back to stacked layout only if the container is very narrow (< 260 px).
@@ -51,7 +51,7 @@ def _render_inline_label(label: str, hint: str = "", *, label_frac: float = 0.36
             kit_tooltip(hint or label)
         return avail
 
-    label_w = max(110.0, min(230.0, avail * label_frac))
+    label_w = max(96.0, min(160.0, avail * label_frac))
     start_x = imgui.get_cursor_pos_x()
     imgui.align_text_to_frame_padding()
     shown = trim_label(label, label_w - 8.0)
@@ -411,7 +411,10 @@ class FileInput(InputWidget):
         self._picker.value = str(value or "")
 
     def render(self) -> bool:
-        return self._picker.render()
+        changed = self._picker.render()
+        if self.tooltip and imgui.is_item_hovered():
+            kit_tooltip(self.tooltip)
+        return changed
 
 
 class ColorInput(InputWidget):
@@ -571,6 +574,8 @@ class ImageInput(InputWidget):
         imgui.push_id(f"img_in_{self.key}")
         try:
             imgui.text(self.label)
+            if self.tooltip and imgui.is_item_hovered():
+                kit_tooltip(self.tooltip)
             if self._source_desc:
                 imgui.same_line()
                 imgui.text_colored(current_theme().text_muted, self._source_desc)
@@ -613,8 +618,8 @@ class ImageInput(InputWidget):
 class ImageBoxInput(InputWidget):
     """Image + bounding box selector with zoom/pan, top-layer box drawing, popout modal, and keyboard stepping."""
 
-    def __init__(self, key: str, label: str = "输入图片与目标框", *, preview_height: float = 380.0) -> None:
-        super().__init__(key, label)
+    def __init__(self, key: str, label: str = "输入图片与目标框", *, preview_height: float = 380.0, tooltip: str = "") -> None:
+        super().__init__(key, label, tooltip)
         self._img_in = ImageInput(f"{key}_img", label=label, preview_height=1.0)
         self.preview_height = preview_height
         # Normalized box [nx, ny, nw, nh]
@@ -745,6 +750,8 @@ class ImageBoxInput(InputWidget):
         imgui.push_id(f"img_box_{self.key}")
         try:
             imgui.text(self.label)
+            if self.tooltip and imgui.is_item_hovered():
+                kit_tooltip(self.tooltip)
             if imgui.button("选择图片"):
                 dialogs = current_dialogs()
                 if dialogs is not None:
@@ -792,8 +799,8 @@ class ImageBoxInput(InputWidget):
 class ImagePointInput(InputWidget):
     """Image + interactive foreground(left-click) / background(Shift+left-click) prompt points with zoom/pan & popout."""
 
-    def __init__(self, key: str, label: str = "输入图片与提示点", *, preview_height: float = 380.0) -> None:
-        super().__init__(key, label)
+    def __init__(self, key: str, label: str = "输入图片与提示点", *, preview_height: float = 380.0, tooltip: str = "") -> None:
+        super().__init__(key, label, tooltip)
         self._img_in = ImageInput(f"{key}_img", label=label, preview_height=1.0)
         self._canvas = InteractiveImageCanvas(
             f"##pt_prev_{key}",
@@ -844,6 +851,8 @@ class ImagePointInput(InputWidget):
         imgui.push_id(f"img_pt_{self.key}")
         try:
             imgui.text(self.label)
+            if self.tooltip and imgui.is_item_hovered():
+                kit_tooltip(self.tooltip)
             if imgui.button("选择图片"):
                 dialogs = current_dialogs()
                 if dialogs is not None:
@@ -885,8 +894,8 @@ class ImagePointInput(InputWidget):
 class ImageMaskPaintInput(InputWidget):
     """Interactive image + brush-painted binary mask (0/255) with zoom/pan, popout modal, Undo, and auto watermark mask."""
 
-    def __init__(self, key: str, label: str = "输入图片与修复遮罩", *, preview_height: float = 380.0) -> None:
-        super().__init__(key, label)
+    def __init__(self, key: str, label: str = "输入图片与修复遮罩", *, preview_height: float = 380.0, tooltip: str = "") -> None:
+        super().__init__(key, label, tooltip)
         self._img_in = ImageInput(f"{key}_img", label=label, preview_height=1.0)
         self.preview_height = preview_height
         self._mask: np.ndarray | None = None  # uint8 (H, W) 0 or 255
@@ -1032,6 +1041,8 @@ class ImageMaskPaintInput(InputWidget):
         imgui.push_id(f"img_mp_{self.key}")
         try:
             imgui.text(self.label)
+            if self.tooltip and imgui.is_item_hovered():
+                kit_tooltip(self.tooltip)
             if imgui.button("选择图片"):
                 dialogs = current_dialogs()
                 if dialogs is not None:
@@ -1103,8 +1114,9 @@ class VideoFrameInput(InputWidget):
         enable_range: bool = True,
         enable_box: bool = False,
         allow_image: bool = True,
+        tooltip: str = "",
     ) -> None:
-        super().__init__(key, label)
+        super().__init__(key, label, tooltip)
         self.preview_height = preview_height
         self.enable_range = enable_range
         self.enable_box = enable_box
@@ -1303,6 +1315,8 @@ class VideoFrameInput(InputWidget):
         imgui.push_id(f"vid_in_{self.key}")
         try:
             imgui.text(self.label)
+            if self.tooltip and imgui.is_item_hovered():
+                kit_tooltip(self.tooltip)
             if self._path:
                 imgui.same_line()
                 if self._is_video:
@@ -1402,8 +1416,8 @@ class AudioInput(InputWidget):
     When a time range is selected on the waveform, playback and get_value()['samples'] operate ONLY on that segment.
     """
 
-    def __init__(self, key: str, label: str = "音频输入", *, sample_rate: int = 16000) -> None:
-        super().__init__(key, label)
+    def __init__(self, key: str, label: str = "音频输入", *, sample_rate: int = 16000, tooltip: str = "") -> None:
+        super().__init__(key, label, tooltip)
         self.sample_rate = sample_rate
         self._samples: np.ndarray | None = None
         self._path: str = ""
@@ -1663,6 +1677,8 @@ class AudioInput(InputWidget):
             playing = self.is_playing  # also auto-resets when finished
 
             imgui.text(self.label)
+            if self.tooltip and imgui.is_item_hovered():
+                kit_tooltip(self.tooltip)
             if self._status:
                 imgui.same_line()
                 imgui.text_colored(th.text_muted, self._status)
@@ -1915,8 +1931,9 @@ class RawTensorInput(InputWidget):
         *,
         shape: list[int] | None = None,
         dtype: str = "float32",
+        tooltip: str = "",
     ) -> None:
-        super().__init__(key, label or key)
+        super().__init__(key, label or key, tooltip)
         self._shape_str = ", ".join(str(d) for d in (shape or [1, 16]))
         self._dtype = dtype
         self._modes = ["随机值 (0~1)", "全 0 (Zeros)", "全 1 (Ones)", "JSON 数组", ".npy 文件"]
@@ -2047,7 +2064,7 @@ class ModelPicker(InputWidget):
                 imgui.text(self.label)
                 ctrl_w = -1.0
             else:
-                label_w = max(110.0, min(230.0, avail * 0.36))
+                label_w = max(96.0, min(160.0, avail * 0.25))
                 start_x = imgui.get_cursor_pos_x()
                 imgui.align_text_to_frame_padding()
                 imgui.text_colored(th.green if ok else th.amber, badge_prefix)
@@ -2055,7 +2072,11 @@ class ModelPicker(InputWidget):
                 shown = trim_label(self.label, label_w - 22.0)
                 imgui.text(shown)
                 if imgui.is_item_hovered():
-                    kit_tooltip(f"{self.label}\n状态: {status_tip}")
+                    tip_lines = [self.label]
+                    if self.tooltip:
+                        tip_lines.append(self.tooltip)
+                    tip_lines.append(f"状态: {status_tip}")
+                    kit_tooltip("\n".join(tip_lines))
                 imgui.same_line()
                 imgui.set_cursor_pos_x(start_x + label_w)
                 ctrl_w = max(100.0, avail - label_w)

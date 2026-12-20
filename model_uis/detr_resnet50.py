@@ -45,17 +45,18 @@ class DETRMultiObjectTrackUI(ModelUI):
         return [
             VideoFrameInput(
                 "media",
-                label="输入视频（选片段）或静态图片",
+                label="输入视频/图片",
                 preview_height=380.0,
                 enable_range=True,
                 enable_box=False,
                 allow_image=True,
+                tooltip="支持视频文件选帧与设定处理片段，也兼容静态图片",
             ),
-            TextInput("class_filter", label="类别过滤关键词（留空=全部，如 person, car）", default="", hint="例如: person, car, dog"),
-            SteppedSlider("conf", label="检测置信度阈值", min_val=0.20, max_val=0.95, default=0.65, step=0.05),
-            Checkbox("draw_trail", label="绘制多目标运动轨迹", default=True),
-            SteppedSlider("frame_step", label="视频抽帧步长", min_val=1, max_val=10, default=2, step=1, is_int=True),
-            SteppedSlider("max_frames", label="最大处理帧数上限", min_val=5, max_val=300, default=80, step=5, is_int=True),
+            TextInput("class_filter", label="类别过滤", default="", hint="如 person, car, dog", tooltip="按英文类别名关键词过滤（逗号分隔），留空检测全部 80 类 COCO 目标"),
+            SteppedSlider("conf", label="置信度阈值", min_val=0.20, max_val=0.95, default=0.65, step=0.05, tooltip="低于此置信度的检测框将被过滤"),
+            Checkbox("draw_trail", label="绘制轨迹线", default=True, tooltip="在输出视频上绘制每个目标 ID 的运动轨迹"),
+            SteppedSlider("frame_step", label="抽帧步长", min_val=1, max_val=10, default=2, step=1, is_int=True, tooltip="1 = 逐帧检测；调大可显著加快长视频处理"),
+            SteppedSlider("max_frames", label="最大处理帧数", min_val=5, max_val=300, default=80, step=5, is_int=True, tooltip="单次视频处理的最大帧数上限"),
         ]
 
     def build_outputs(self):

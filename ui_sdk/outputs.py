@@ -195,7 +195,7 @@ class DetectionOverlay(OutputWidget):
         else:
             img, dets = data, []
         rgba = _to_rgba(img).copy()
-        rgb = rgba[:, :, :3]
+        rgb = np.ascontiguousarray(rgba[:, :, :3])
         h, w = rgb.shape[:2]
         dets = list(dets or [])
         self._count = len(dets)
@@ -228,6 +228,7 @@ class DetectionOverlay(OutputWidget):
                     kx, ky = int(round(float(kp[0]))), int(round(float(kp[1])))
                     cv2.circle(rgb, (kx, ky), max(2, thick + 1), (255, 230, 0), -1)
 
+        rgba[:, :, :3] = rgb
         self._rgba = rgba
         self._prev.set_array(rgba)
         self._has_data = True

@@ -39,6 +39,62 @@ def _normalize_to_int16(audio: np.ndarray) -> np.ndarray:
     return np.clip(audio * scale, -32768.0, 32767.0).astype(np.int16)
 
 
+def _trim_silence(wav: np.ndarray, sr: int, thresh_db: float = -38.0, pad_sec: float = 0.08) -> np.ndarray:
+    """Trim leading and trailing silence so reference speaking rate estimation is accurate."""
+    if len(wav) < int(0.4 * sr):
+        return wav
+    peak = float(np.max(np.abs(wav)))
+    if peak < 1e-5:
+        return wav
+    thr = peak * (10.0 ** (thresh_db / 20.0))
+    win = max(1, int(0.02 * sr))
+    # Compute short-time max envelope
+    n_frames = len(wav) // win
+    if n_frames < 2:
+        return wav
+    env = np.max(np.abs(wav[: n_frames * win].reshape(n_frames, win)), axis=1)
+    active = np.where(env > thr)[0]
+    if len(active) == 0:
+        return wav
+    pad = int(round(pad_sec * sr))
+    i0 = max(0, int(active[0]) * win - pad)
+    i1 = min(len(wav), (int(active[-1]) + 1) * win + pad)
+    if i1 - i0 < int(0.3 * sr):
+        return wav
+    return wav[i0:i1]
+
+
+def _spoken_units(text: str) -> float:
+    """Estimate spoken syllable/beat units accurately across Chinese, digits, English words, and pause punctuation."""
+    units = 0.0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if "\u4e00" <= ch <= "\u9fff":
+            units += 1.0
+            i += 1
+        elif ch in "。？！?!":
+            units += 1.8
+            i += 1
+        elif ch in "，、；：,:;":
+            units += 1.1
+            i += 1
+        elif ch.isdigit():
+            units += 0.95
+            i += 1
+        elif ch.isascii() and ch.isalpha():
+            j = i
+            while j < n and text[j].isascii() and (text[j].isalpha() or text[j] == "'"):
+                j += 1
+            word_len = j - i
+            units += max(1.0, word_len * 0.38)
+            i = j
+        else:
+            i += 1
+    return max(1.0, units)
+
+
 def _convert_char_to_pinyin(text_list: list[str], polyphone: bool = True) -> list[list[str]]:
     import jieba
     from pypinyin import Style, lazy_pinyin
@@ -122,11 +178,21 @@ class F5TTSOnnxUI(ModelUI):
             SteppedSlider(
                 "speed",
                 label="语速倍率",
-                min_val=0.60,
+                min_val=0.40,
                 max_val=1.60,
                 default=1.00,
                 step=0.05,
-                tooltip="大于 1.0 加快语速，小于 1.0 放慢语速",
+                tooltip="1.0 = 按参考人声语速估算；调小（如 0.65~0.85）放慢语速，调大加快语速",
+            ),
+            SteppedSlider(
+                "target_dur",
+                label="强制时长 (秒)",
+                min_val=0.0,
+                max_val=25.0,
+                default=0.0,
+                step=0.5,
+                fmt="%.1f",
+                tooltip="0 = 自动按参考语速和语速倍率估算；如需精确放慢/拉长，可直接指定目标语音秒数",
             ),
             SteppedSlider(
                 "seed",
@@ -270,12 +336,15 @@ class F5TTSOnnxUI(ModelUI):
         # F5_Transformer.onnx has 31 baked ODE intervals (time_step 0..30 for NFE=32)
         nfe_iters = 31
         speed = float(inputs["speed"])
+        target_dur = float(inputs.get("target_dur", 0.0))
         seed = int(inputs["seed"])
         use_gpu = "CPU" not in str(inputs["device"]) or "GPU" in str(inputs["device"])
         prompt_text = str(inputs["prompt_text"] or "").strip()
         prompt_src = "手动输入"
 
         wav24 = _resample_1d(np.asarray(prompt_samples, dtype=np.float32), prompt_sr, _MODEL_SR)
+        # Trim leading/trailing silence so speaking-rate estimation matches real speech
+        wav24 = _trim_silence(wav24, _MODEL_SR)
         # Keep reference audio <= 12s for optimal F5-TTS duration estimation
         if len(wav24) > 12 * _MODEL_SR:
             wav24 = wav24[: 12 * _MODEL_SR]
@@ -301,13 +370,20 @@ class F5TTSOnnxUI(ModelUI):
         audio_i16 = _normalize_to_int16(wav24).reshape(1, 1, -1)
         audio_len = audio_i16.shape[-1]
 
-        ref_text_len = max(1, len(prompt_text.encode("utf-8")) + 3 * len(re.findall(_ZH_PAUSE_PUNC, prompt_text)))
-        gen_text_len = max(1, len(target_text.encode("utf-8")) + 3 * len(re.findall(_ZH_PAUSE_PUNC, target_text)))
+        ref_units = _spoken_units(prompt_text)
+        gen_units = _spoken_units(target_text)
         ref_audio_len = audio_len // _HOP_LENGTH + 1
-        max_duration = np.array(
-            [ref_audio_len + max(10, int(ref_audio_len / ref_text_len * gen_text_len / max(0.2, speed)))],
-            dtype=np.int64,
-        )
+        ref_dur_s = audio_len / float(_MODEL_SR)
+        if target_dur > 0.3:
+            gen_frames = int(round(target_dur * _MODEL_SR / float(_HOP_LENGTH)))
+        else:
+            # F5-TTS tends to speak slightly brisker on short utterances; add gentle 1.08x breathing headroom
+            raw_frames = (ref_audio_len / ref_units) * gen_units * 1.08 / max(0.25, speed)
+            if gen_units < 10.0:
+                raw_frames *= 1.15
+            gen_frames = max(45, int(round(raw_frames)))
+        est_target_s = gen_frames * _HOP_LENGTH / float(_MODEL_SR)
+        max_duration = np.array([ref_audio_len + gen_frames], dtype=np.int64)
 
         # Ensure subtle space/punctuation boundary between ref_text and target_text
         sep = " " if (prompt_text[-1].isascii() and target_text[0].isascii()) else ""
@@ -358,9 +434,10 @@ class F5TTSOnnxUI(ModelUI):
             "audio": (wav_out, _MODEL_SR),
             "info": {
                 "推理后端": active_prov,
-                "参考人声时长": f"{len(wav24) / float(_MODEL_SR):.2f}s",
+                "参考人声时长": f"{ref_dur_s:.2f}s (约 {ref_units / max(0.1, ref_dur_s):.1f} 音节/秒)",
                 "参考文本来源": prompt_src,
                 "参考文本": prompt_text,
+                "估算目标时长": f"{est_target_s:.2f}s (语速倍率 {speed:.2f}x)",
                 "合成音频时长": f"{dur:.2f}s",
                 "采样率": f"{_MODEL_SR} Hz",
                 "去噪步数": f"{nfe_iters} (NFE=32 固定步表)",

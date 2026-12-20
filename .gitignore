@@ -6,8 +6,10 @@ dist/
 build/
 .pytest_cache/
 models/
+presets/
 downloads/
 exports/
+results/
 scratch/
 *.onnx
 *.onnx.data

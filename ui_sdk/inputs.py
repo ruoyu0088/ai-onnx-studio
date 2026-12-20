@@ -492,6 +492,7 @@ class ImageInput(InputWidget):
         self.allow_camera = allow_camera
         self.preview_height = preview_height
         self._rgb: np.ndarray | None = None
+        self._path: str = ""
         self._source_desc: str = ""
         self._loading: bool = False
         self._pending_cam_rgb: np.ndarray | None = None
@@ -508,15 +509,25 @@ class ImageInput(InputWidget):
     def set_value(self, value: Any) -> None:
         if value is None:
             self._rgb = None
+            self._path = ""
             self._source_desc = ""
             self._canvas.clear()
         elif isinstance(value, str):
             rgb = _load_image_rgb(value)
             if rgb is not None:
+                self._path = value
                 self._set_rgb(rgb, os.path.basename(value))
         elif isinstance(value, np.ndarray) and value.ndim == 3:
+            self._path = ""
             rgb = value[:, :, :3].astype(np.uint8)
             self._set_rgb(rgb, f"{rgb.shape[1]}x{rgb.shape[0]}")
+
+    def get_preset_state(self) -> Any:
+        return {"path": self._path} if self._path else None
+
+    def apply_preset_state(self, state: Any) -> None:
+        if isinstance(state, dict) and state.get("path") and os.path.isfile(str(state["path"])):
+            self.set_value(str(state["path"]))
 
     def _set_rgb(self, rgb: np.ndarray, desc: str) -> None:
         self._rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
@@ -663,6 +674,25 @@ class ImageBoxInput(InputWidget):
         elif isinstance(value, (str, np.ndarray)):
             self._img_in.set_value(value)
             self._sync_preview()
+
+    def get_preset_state(self) -> Any:
+        return {
+            "path": self._img_in._path,
+            "norm_box": [
+                float(self._nx.get_value()),
+                float(self._ny.get_value()),
+                float(self._nw.get_value()),
+                float(self._nh.get_value()),
+            ],
+        }
+
+    def apply_preset_state(self, state: Any) -> None:
+        if not isinstance(state, dict):
+            return
+        if state.get("path") and os.path.isfile(str(state["path"])):
+            self.set_value(str(state["path"]))
+        if isinstance(state.get("norm_box"), (list, tuple)) and len(state["norm_box"]) == 4:
+            self.set_value({"norm_box": state["norm_box"]})
 
     def _sync_preview(self) -> None:
         rgb = self._img_in.get_value()
@@ -1247,6 +1277,43 @@ class VideoFrameInput(InputWidget):
             self._canvas.set_array(_rgb_to_rgba(self._frame_rgb))
             self._canvas.reset_view()
 
+    def get_preset_state(self) -> Any:
+        return {
+            "path": self._path,
+            "is_video": self._is_video,
+            "frame_idx": int(self._frame_slider.get_value()),
+            "start_frame": int(self._start_slider.get_value()),
+            "end_frame": int(self._end_slider.get_value()),
+            "norm_box": [
+                float(self._nx.get_value()),
+                float(self._ny.get_value()),
+                float(self._nw.get_value()),
+                float(self._nh.get_value()),
+            ],
+        }
+
+    def apply_preset_state(self, state: Any) -> None:
+        if not isinstance(state, dict):
+            return
+        p = str(state.get("path") or "")
+        if p and os.path.isfile(p):
+            self.set_value(p)
+            if self._is_video:
+                if "start_frame" in state:
+                    self._start_slider.set_value(int(state["start_frame"]))
+                if "end_frame" in state:
+                    self._end_slider.set_value(int(state["end_frame"]))
+                if "frame_idx" in state:
+                    fi = int(state["frame_idx"])
+                    self._frame_slider.set_value(fi)
+                    self._read_frame(fi)
+        nb = state.get("norm_box")
+        if isinstance(nb, (list, tuple)) and len(nb) == 4:
+            self._nx.set_value(nb[0])
+            self._ny.set_value(nb[1])
+            self._nw.set_value(nb[2])
+            self._nh.set_value(nb[3])
+
     def _draw_box_overlay(self, dl: Any, ox: float, oy: float, dw: float, dh: float, hovered: bool) -> None:
         if self._frame_rgb is None or not self.enable_box:
             return
@@ -1526,6 +1593,28 @@ class AudioInput(InputWidget):
             self._reset_view_and_selection()
             self._status = f"内存音频 ({self._duration_s:.2f}s)"
 
+    def get_preset_state(self) -> Any:
+        return {
+            "path": self._path,
+            "sel_start": self._sel_start_s,
+            "sel_end": self._sel_end_s,
+        }
+
+    def apply_preset_state(self, state: Any) -> None:
+        if not isinstance(state, dict):
+            return
+        p = str(state.get("path") or "")
+        if p and os.path.isfile(p):
+            self._pending_preset_sel = (state.get("sel_start"), state.get("sel_end"))
+            self._load_audio_file(p)
+        elif self._samples is not None:
+            ss, se = state.get("sel_start"), state.get("sel_end")
+            if ss is not None and se is not None:
+                self._sel_start_s = float(ss)
+                self._sel_end_s = float(se)
+                self._sel_s_slider.set_value(self._sel_start_s)
+                self._sel_e_slider.set_value(self._sel_end_s)
+
     def _load_audio_file(self, path: str) -> None:
         if not path or not os.path.isfile(path) or self._loading:
             return
@@ -1669,6 +1758,16 @@ class AudioInput(InputWidget):
             self._path = path
             self._reset_view_and_selection()
             self._status = st
+            psel = getattr(self, "_pending_preset_sel", None)
+            if psel is not None:
+                self._pending_preset_sel = None
+                ss, se = psel
+                if ss is not None and se is not None:
+                    dur = self._duration_s
+                    self._sel_start_s = max(0.0, min(dur, float(ss)))
+                    self._sel_end_s = max(self._sel_start_s, min(dur, float(se)))
+                    self._sel_s_slider.set_value(self._sel_start_s)
+                    self._sel_e_slider.set_value(self._sel_end_s)
             changed = True
 
         imgui.push_id(f"aud_in_{self.key}")
@@ -1974,6 +2073,26 @@ class RawTensorInput(InputWidget):
         if isinstance(value, np.ndarray):
             self._shape_str = ", ".join(str(d) for d in value.shape)
             self._dtype = str(value.dtype)
+
+    def get_preset_state(self) -> Any:
+        return {
+            "mode_idx": self._mode_idx,
+            "shape_str": self._shape_str,
+            "json_text": self._json_text,
+            "npy_path": self._npy_path,
+        }
+
+    def apply_preset_state(self, state: Any) -> None:
+        if not isinstance(state, dict):
+            return
+        if "mode_idx" in state:
+            self._mode_idx = max(0, min(len(self._modes) - 1, int(state["mode_idx"])))
+        if "shape_str" in state:
+            self._shape_str = str(state["shape_str"])
+        if "json_text" in state:
+            self._json_text = str(state["json_text"])
+        if "npy_path" in state:
+            self._npy_path = str(state["npy_path"])
 
     def render(self) -> bool:
         changed = False

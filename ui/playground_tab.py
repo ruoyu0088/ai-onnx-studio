@@ -37,6 +37,7 @@ from ai_codegen import (
     save_custom_ui,
 )
 from core import ModelEntry, ModelSpec, get_registry, get_runtime_manager
+from core import presets as preset_store
 from ui_sdk import AutoModelUI, ImageInput, ModelUI, RunContext, VideoFrameInput
 from ui_sdk.base import InferenceCancelled
 
@@ -106,6 +107,9 @@ class PlaygroundTab:
             collapsed=False,
         )
 
+        # Preset popup state
+        self._preset_name_input: str = ""
+
         # AI Custom UI Generator Modal state
         self._ai_modal_open_req: bool = False
         self._ai_user_req: str = ""
@@ -169,6 +173,7 @@ class PlaygroundTab:
             if res.ok and res.ui is not None:
                 self.model_ui = res.ui
                 self.is_custom_ui = True
+                self._auto_restore_last_preset()
                 self.app.log(f"已加载专属 UI 脚本: {res.source_path}", "ok")
                 self.app.toast(f"已加载「{entry.name}」(专属 UI)", "ok")
                 return
@@ -180,6 +185,7 @@ class PlaygroundTab:
         self.model_ui = AutoModelUI(self.spec)
         self.model_ui.ensure_built()
         self.is_custom_ui = False
+        self._auto_restore_last_preset()
         self.app.log(f"已使用自动生成 UI 加载: {entry.name}", "ok")
         if not self.ui_error:
             self.app.toast(f"已加载「{entry.name}」(自动 UI)", "info")
@@ -312,9 +318,75 @@ class PlaygroundTab:
             self.progress_msg = "正在取消推理..."
             self.app.toast("已发送取消信号，将在当前块/帧结束后中止", "warn")
 
+    def _auto_restore_last_preset(self) -> None:
+        if self.entry is None or self.model_ui is None:
+            return
+        last = preset_store.load_last_state(self.entry.key)
+        if last:
+            self.model_ui.apply_preset_state(last)
+
+    def _save_last_preset(self) -> None:
+        if self.entry is None or self.model_ui is None:
+            return
+        try:
+            st = self.model_ui.export_preset_state()
+            if st:
+                preset_store.save_last_state(self.entry.key, st)
+        except Exception:
+            pass
+
+    def export_settings_to_file(self) -> None:
+        if self.entry is None or self.model_ui is None:
+            return
+        entry = self.entry
+        st = self.model_ui.export_preset_state()
+        dialogs = self.app.dialogs
+        dialogs.save_file(
+            "导出模型参数设置 (JSON)",
+            filters=["JSON Preset", "*.json"],
+            callback=lambda p: self._do_export_preset(p, entry, st) if p else None,
+        )
+
+    def _do_export_preset(self, path: str, entry: ModelEntry, st: dict[str, Any]) -> None:
+        try:
+            saved = preset_store.export_preset_file(path, entry.key, entry.name, st)
+            self.app.toast(f"设置已导出: {saved}", "ok")
+            self.app.log(f"已导出「{entry.name}」参数设置至 {saved}", "ok")
+        except Exception as exc:
+            self.app.toast(f"导出失败: {exc}", "err")
+
+    def import_settings_from_file(self) -> None:
+        if self.entry is None or self.model_ui is None:
+            return
+        self.app.dialogs.open_file(
+            "导入模型参数设置 (JSON)",
+            filters=["JSON Preset", "*.json", "All Files", "*"],
+            callback=lambda p: self._do_import_preset(p) if p else None,
+        )
+
+    def _do_import_preset(self, path: str) -> None:
+        if self.entry is None or self.model_ui is None:
+            return
+        try:
+            _mk, vals = preset_store.import_preset_file(path)
+            n = self.model_ui.apply_preset_state(vals)
+            self._save_last_preset()
+            self.app.toast(f"已导入并应用 {n} 项参数设置", "ok")
+            self.app.log(f"已从 {path} 导入 {n} 项参数设置", "ok")
+        except Exception as exc:
+            self.app.toast(f"导入失败: {exc}", "err")
+
+    def reset_default_settings(self) -> None:
+        if self.entry is None:
+            return
+        preset_store.save_last_state(self.entry.key, {})
+        self.load_model(self.entry, force_auto=not self.is_custom_ui)
+        self.app.toast("已恢复当前模型的默认参数设置", "info")
+
     def trigger_run(self) -> None:
         if self.running or self.loading_model or self.entry is None or self.spec is None or self.model_ui is None:
             return
+        self._save_last_preset()
         try:
             values = self.model_ui.collect_input_values()
         except Exception as exc:
@@ -516,6 +588,13 @@ class PlaygroundTab:
                     self.copy_prompt_shortcut()
 
                 imgui.same_line()
+                if imgui.button("设置预设"):
+                    imgui.open_popup("##preset_menu")
+                if imgui.is_item_hovered():
+                    tooltip("保存/读取命名预设、导入导出 JSON 设置文件、恢复默认（每次运行也会自动记忆上次参数）")
+                self._render_preset_popup()
+
+                imgui.same_line()
                 if imgui.button("复制参数"):
                     self.copy_widget_settings()
                 if imgui.is_item_hovered():
@@ -544,6 +623,54 @@ class PlaygroundTab:
                     imgui.text_colored(th.green, f"耗时: {self.last_latency_ms:.1f} ms")
         imgui.end_child()
         imgui.pop_style_color()
+
+    def _render_preset_popup(self) -> None:
+        if self.entry is None or self.model_ui is None:
+            return
+        th = current_theme()
+        if imgui.begin_popup("##preset_menu"):
+            imgui.text_colored(th.accent, f"参数预设 — {self.entry.name}")
+            imgui.separator()
+
+            imgui.set_next_item_width(175.0)
+            _, self._preset_name_input = imgui.input_text_with_hint("##pname", "输入预设名称...", self._preset_name_input)
+            imgui.same_line()
+            with accent_button(th):
+                if imgui.button("保存预设"):
+                    pname = self._preset_name_input.strip() or "常用配置"
+                    st = self.model_ui.export_preset_state()
+                    preset_store.save_preset(self.entry.key, pname, st)
+                    preset_store.save_last_state(self.entry.key, st)
+                    self._preset_name_input = ""
+                    self.app.toast(f"已保存预设「{pname}」", "ok")
+
+            names = preset_store.list_presets(self.entry.key)
+            if names:
+                imgui.spacing()
+                imgui.text_colored(th.text_muted, "已保存预设（点击加载）：")
+                for nm in names:
+                    if imgui.selectable(f"  {nm}##ld_{nm}", False)[0]:
+                        vals = preset_store.load_preset(self.entry.key, nm)
+                        if vals is not None:
+                            n = self.model_ui.apply_preset_state(vals)
+                            self._save_last_preset()
+                            self.app.toast(f"已加载预设「{nm}」({n} 项)", "ok")
+                    imgui.same_line(220.0)
+                    if imgui.small_button(f"删除##del_{nm}"):
+                        preset_store.delete_preset(self.entry.key, nm)
+                        self.app.toast(f"已删除预设「{nm}」", "info")
+            else:
+                imgui.text_colored(th.text_muted, "暂无命名预设（运行推理时会自动记忆上次设置）")
+
+            imgui.separator()
+            if imgui.menu_item("导出当前设置到 JSON 文件...", "", False)[0]:
+                self.export_settings_to_file()
+            if imgui.menu_item("从 JSON 文件导入设置...", "", False)[0]:
+                self.import_settings_from_file()
+            imgui.separator()
+            if imgui.menu_item("恢复默认设置", "", False)[0]:
+                self.reset_default_settings()
+            imgui.end_popup()
 
     def _render_io_area(self) -> None:
         avail = imgui.get_content_region_avail()
@@ -787,6 +914,7 @@ class PlaygroundTab:
         return True
 
     def dispose(self) -> None:
+        self._save_last_preset()
         if self.model_ui is not None:
             self.model_ui.dispose()
             self.model_ui = None

@@ -85,6 +85,18 @@ class InputWidget:
     def set_value(self, value: Any) -> None:
         raise NotImplementedError
 
+    def get_preset_state(self) -> Any:
+        """Return a JSON-serializable snapshot of this widget's setting (override for media widgets)."""
+        val = self.get_value()
+        if isinstance(val, (str, int, float, bool)) or val is None:
+            return val
+        return None
+
+    def apply_preset_state(self, state: Any) -> None:
+        """Restore widget state from a saved preset snapshot."""
+        if state is not None:
+            self.set_value(state)
+
     def dispose(self) -> None:
         """Release any GPU textures or native resources."""
 
@@ -154,6 +166,30 @@ class ModelUI:
 
     def collect_input_values(self) -> dict[str, Any]:
         return {w.key: w.get_value() for w in self.inputs}
+
+    def export_preset_state(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for w in self.inputs:
+            try:
+                st = w.get_preset_state()
+                if st is not None:
+                    out[w.key] = st
+            except Exception:
+                pass
+        return out
+
+    def apply_preset_state(self, state: dict[str, Any]) -> int:
+        if not isinstance(state, dict):
+            return 0
+        applied = 0
+        for w in self.inputs:
+            if w.key in state:
+                try:
+                    w.apply_preset_state(state[w.key])
+                    applied += 1
+                except Exception:
+                    pass
+        return applied
 
     def apply_output_values(self, results: dict[str, Any]) -> None:
         if not isinstance(results, dict):

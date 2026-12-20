@@ -482,19 +482,35 @@ class TextOutput(OutputWidget):
 
 def _repair_svg_xml(svg_str: str) -> str:
     """Best-effort repair for truncated LLM-generated SVG so valid prefix paths can still render."""
+    import re
+
     s = (svg_str or "").strip()
     if "<svg" not in s:
         return s
     s = s[s.index("<svg"):]
-    if "</svg>" in s:
-        s = s[: s.rindex("</svg>") + 6]
-    # Remove any incomplete trailing open tag like `<path d="M12 34`
+    # Strip any trailing </svg> that was blindly appended inside an unclosed tag/quote
+    if s.endswith("</svg>"):
+        before = s[:-6].rstrip()
+        if before.count('"') % 2 == 1 or before.rfind("<") > before.rfind(">"):
+            s = before
+        else:
+            s = s[: s.rindex("</svg>") + 6]
+
+    # Handle an incomplete trailing tag (e.g. `<path d="M86.4,...c1.1`)
     last_lt = s.rfind("<")
     last_gt = s.rfind(">")
     if last_lt > last_gt:
-        s = s[:last_lt]
+        tail_tag = s[last_lt:]
+        if tail_tag.startswith("<path") and 'd="' in tail_tag:
+            # Trim incomplete trailing command fragment (e.g. `c1.1`) back to last space/comma/digit-complete segment
+            cleaned_tail = re.sub(r"[a-zA-Z][^a-zA-Z]*$", "", tail_tag).rstrip(" ,-")
+            if cleaned_tail.count('"') % 2 == 1:
+                cleaned_tail += '"'
+            s = s[:last_lt] + cleaned_tail + "/>"
+        else:
+            s = s[:last_lt]
+
     # Close any unclosed container tags (simple stack)
-    import re
     stack: list[str] = []
     for m in re.finditer(r"<(/?)([a-zA-Z][\w:-]*)([^>]*?)(/?)>", s):
         is_close, tag, _attrs, is_self = m.group(1) == "/", m.group(2), m.group(3), m.group(4) == "/"

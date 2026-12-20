@@ -288,9 +288,11 @@ class StarVector1BSvgUI(ModelUI):
                 ctx.report_progress(0.15 + 0.78 * (step_i / max(1, max_tokens)), f"生成 SVG 代码中 ({step_i + 1}/{max_tokens} tokens)...")
             h = sessions["embed"].run(None, {"input_ids": np.asarray([[tok_id]], dtype=np.int64)}, ro)[0].astype(np.float32)
 
+        from ui_sdk.outputs import _repair_svg_xml
+
         svg_text = tok.decode(prompt + out_ids, skip_special_tokens=True).strip()
         if "<svg" in svg_text and "</svg>" not in svg_text:
-            svg_text = svg_text + "\n</svg>"
+            svg_text = _repair_svg_xml(svg_text)
 
         ctx.report_progress(0.95, "正在光栅化渲染 SVG 预览...")
         rendered = _rasterize_svg(svg_text, size=render_size)

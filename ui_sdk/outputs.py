@@ -565,6 +565,8 @@ class SvgOutput(OutputWidget):
                     return
             im = Image.open(io.BytesIO(bytes(png))).convert("RGBA")
             self._rgba_raw = np.asarray(im, dtype=np.uint8)
+            if not np.any(self._rgba_raw[:, :, 3] > 0) and not self._render_err:
+                self._render_err = "SVG 画布为空白（模型可能陷入复读或未闭合路径，可调高「防复读惩罚」或换「随机种子」重试）"
             self._update_canvas_bg()
         except Exception as exc:
             self._render_err = f"SVG 渲染异常: {exc}"

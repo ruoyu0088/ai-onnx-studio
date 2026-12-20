@@ -77,6 +77,34 @@ class StarVector1BSvgUI(ModelUI):
                 tooltip="生成的 SVG 代码最大长度；简单图标约 300~800，复杂 Logo 建议 2048~3072",
             ),
             SteppedSlider(
+                "rep_penalty",
+                label="防复读惩罚",
+                min_val=1.00,
+                max_val=1.40,
+                default=1.05,
+                step=0.02,
+                tooltip="防止 INT4 模型陷入坐标或渐变标签死循环复读（默认 1.05；若仍复读可调至 1.08~1.15）",
+            ),
+            SteppedSlider(
+                "temperature",
+                label="采样温度",
+                min_val=0.00,
+                max_val=1.00,
+                default=0.00,
+                step=0.05,
+                tooltip="默认 0.00（贪心解码，结构最稳）；若结果不理想可尝试 0.15~0.35 配合更换随机种子",
+            ),
+            SteppedSlider(
+                "seed",
+                label="随机种子",
+                min_val=0,
+                max_val=99999,
+                default=42,
+                step=1,
+                is_int=True,
+                tooltip="开启采样温度 (>0) 时生效，换一个数字可重新抽样不同的矢量路径",
+            ),
+            SteppedSlider(
                 "render_size",
                 label="预览分辨率",
                 min_val=256,
@@ -151,6 +179,9 @@ class StarVector1BSvgUI(ModelUI):
             raise ValueError("请先选择或粘贴一张要转为 SVG 矢量的图片")
 
         max_tokens = int(inputs["max_tokens"])
+        rep_penalty = float(inputs.get("rep_penalty", 1.08))
+        temperature = float(inputs.get("temperature", 0.25))
+        seed = int(inputs.get("seed", 42))
         render_size = int(inputs["render_size"])
         use_gpu = "GPU" in str(inputs["device"])
 
@@ -182,6 +213,7 @@ class StarVector1BSvgUI(ModelUI):
         past = [np.zeros((1, 0, kv_dim), dtype=kv_dt)] * len(past_names)
         pos = 0
         out_ids: list[int] = []
+        rng = np.random.default_rng(seed)
 
         for step_i in range(max_tokens):
             ctx.check_cancelled()
@@ -194,7 +226,35 @@ class StarVector1BSvgUI(ModelUI):
             res = dec.run(None, feeds, ro)
             past = res[1:]
             pos += seq_len
-            tok_id = int(np.argmax(res[0][0]))
+            logits = np.asarray(res[0][0], dtype=np.float32).copy()
+
+            # Sliding-window repetition penalty (last 64 tokens) to break coordinate/tag loops
+            if rep_penalty > 1.0 and out_ids:
+                recent = np.unique(np.asarray(out_ids[-64:], dtype=np.int64))
+                v = logits[recent]
+                logits[recent] = np.where(v < 0, v * rep_penalty, v / rep_penalty)
+
+            if temperature > 0.02:
+                s = logits / temperature
+                # Top-k=50 + top-p=0.90 nucleus sampling
+                k = min(50, s.shape[0])
+                top_idx = np.argpartition(s, -k)[-k:]
+                top_s = s[top_idx]
+                top_s = top_s - np.max(top_s)
+                probs = np.exp(top_s)
+                probs /= np.sum(probs)
+                order = np.argsort(probs)[::-1]
+                probs_s = probs[order]
+                idx_s = top_idx[order]
+                cum = np.cumsum(probs_s)
+                keep = cum <= 0.90
+                keep[0] = True
+                probs_k = probs_s[keep]
+                probs_k /= np.sum(probs_k)
+                tok_id = int(rng.choice(idx_s[keep], p=probs_k))
+            else:
+                tok_id = int(np.argmax(logits))
+
             if tok_id == _EOS:
                 break
             out_ids.append(tok_id)

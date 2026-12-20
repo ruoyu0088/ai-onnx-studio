@@ -1,4 +1,4 @@
-"""多图统计反推无损去平铺半透明水印管线（可选联动 LaMa 精修残留）."""
+"""多图统计反推无损去平铺半透明水印管线（支持白/黑/灰/彩色及带阴影水印，可选联动 LaMa 精修）."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from ui_sdk import (
     ImageOutput,
     JsonOutput,
     ModelUI,
+    Select,
     SteppedSlider,
 )
 
@@ -51,7 +52,7 @@ class MultiImageWatermarkRemoveUI(ModelUI):
     title = "多图统计反推无损去平铺半透明水印"
     description = (
         "把同一网站下载的多张带相同平铺半透明水印的图片放在一个文件夹里（建议 5~30 张），"
-        "程序通过对多图局部高频残差取中位数，精确反推出水印模板并做线性逆运算无损还原底图，支持微调透明度与批量导出。"
+        "程序自动反推出全图水印模板与透明度并做精确逆运算还原底图。可用键盘方向键微调「水印抵消强度」直到水印完全消失。"
     )
     needs_ort_session = False
 
@@ -59,10 +60,19 @@ class MultiImageWatermarkRemoveUI(ModelUI):
         return [
             FileInput("folder", label="1. 包含多张同源带水印图片的文件夹（用于统计反推水印）", mode="folder"),
             ImageInput("target_image", label="2. 指定预览目标图（留空则默认取文件夹第 1 张图）", allow_camera=False, preview_height=300.0),
-            SteppedSlider("strength", label="水印抵消强度（键盘方向键微调直到水印消失）", min_val=0.20, max_val=2.50, default=1.00, step=0.05),
-            SteppedSlider("alpha_est", label="估计水印透明度 α（半透明一般 0.15 ~ 0.45）", min_val=0.05, max_val=0.80, default=0.28, step=0.02),
-            SteppedSlider("noise_gate", label="残差降噪门限（过滤背景噪声，只留水印笔画）", min_val=0.0, max_val=30.0, default=4.5, step=0.5, fmt="%.1f"),
-            SteppedSlider("blur_k", label="局部背景估计窗口 (px，略大于水印笔画宽度)", min_val=11, max_val=65, default=25, step=2, is_int=True),
+            Select(
+                "wm_mode",
+                label="水印颜色与反推模式",
+                options=[
+                    "自动线性反推（通用：支持白/黑/灰/彩色及带描边阴影水印）",
+                    "纯白色半透明水印精确反推 (W = 255)",
+                    "纯黑色半透明水印精确反推 (W = 0)",
+                ],
+                default=0,
+            ),
+            SteppedSlider("strength", label="水印抵消强度（键盘方向键微调直到水印彻底消失）", min_val=0.20, max_val=4.00, default=1.20, step=0.10),
+            SteppedSlider("noise_gate", label="背景降噪门限（0=全量抵消；调大只消除明显笔画）", min_val=0.0, max_val=25.0, default=2.5, step=0.5, fmt="%.1f"),
+            SteppedSlider("blur_k", label="局部背景估计窗口 (px，略大于水印笔画宽度)", min_val=7, max_val=65, default=19, step=2, is_int=True),
             SteppedSlider("max_samples", label="参与统计的最大图片数（越多模板越干净）", min_val=3, max_val=60, default=20, step=1, is_int=True),
             Checkbox("batch_export", label="同时批量处理文件夹全部同尺寸图片并保存到 exports/dewatermarked/", default=False),
             Checkbox("lama_refine", label="联动本地 LaMa 对高强度水印残影做二次精修（需已下载 LaMa）", default=False),
@@ -71,59 +81,98 @@ class MultiImageWatermarkRemoveUI(ModelUI):
     def build_outputs(self):
         return [
             ImageOutput("compare", label="去水印前后对比（并排 / 卷帘对比 / 放大细节 / 保存 PNG）", height=440.0),
-            ImageOutput("template_vis", label="反推提取出的全图平铺水印模板（用于检查提取是否干净）", height=320.0),
-            JsonOutput("info", label="统计反推与导出信息", height=120.0),
+            ImageOutput("template_vis", label="反推提取出的全图水印模板（检查是否清晰对齐）", height=320.0),
+            JsonOutput("info", label="统计反推与导出信息", height=130.0),
         ]
 
-    def _estimate_alpha_and_color(self, imgs: list[np.ndarray], blur_k: int) -> tuple[np.ndarray, float]:
-        """Estimate exact per-pixel watermark opacity alpha(y, x) via normalized median across images.
+    def _local_bg(self, im: np.ndarray, blur_k: int) -> np.ndarray:
+        k = max(3, int(blur_k) | 1)
+        if k <= 31:
+            return cv2.medianBlur(im, k).astype(np.float32)
+        return cv2.GaussianBlur(im.astype(np.float32), (k, k), 0)
 
-        Since I_k = (1 - a) * B_k + a * W, we have (I_k - B_k) / (W - B_k) = a,
-        which is invariant to each image's background color B_k!
-        """
-        k = max(3, min(31, int(blur_k) | 1))
-        raw_res = []
-        bgs = []
-        for im in imgs:
-            f = im.astype(np.float32)
-            # Median blur ignores thin watermark strokes far better than Gaussian blur
-            bg = cv2.medianBlur(im, k).astype(np.float32)
-            raw_res.append(f - bg)
-            bgs.append(bg)
-        med_res = np.median(np.stack(raw_res, axis=0), axis=0)
-        # Detect whether watermark is predominantly bright (W=255) or dark (W=0)
-        strong = med_res[np.abs(med_res) > 3.0]
-        wm_color = 255.0 if (strong.size == 0 or float(np.mean(strong)) >= 0.0) else 0.0
+    def _fit_watermark(
+        self,
+        imgs: list[np.ndarray],
+        blur_k: int,
+        mode: str,
+    ) -> dict:
+        """Fit per-pixel watermark model across N images."""
+        stack_i = np.stack([im.astype(np.float32) for im in imgs], axis=0)      # (N, H, W, 3)
+        stack_bg = np.stack([self._local_bg(im, blur_k) for im in imgs], axis=0)
+        stack_res = stack_i - stack_bg
 
-        alphas = []
-        for res, bg in zip(raw_res, bgs):
-            denom = wm_color - bg
-            valid = np.abs(denom) > 25.0
-            a = np.where(valid, res / np.where(valid, denom, 1.0), 0.0)
-            alphas.append(np.clip(a, 0.0, 0.85))
-        # Take median across images, then average across RGB channels for clean grayscale alpha map
-        alpha_rgb = np.median(np.stack(alphas, axis=0), axis=0).astype(np.float32)
-        alpha_gray = np.median(alpha_rgb, axis=2, keepdims=True)
-        return alpha_gray, wm_color
+        if "纯白色" in mode or "纯黑色" in mode:
+            wm_c = 255.0 if "纯白色" in mode else 0.0
+            denom = wm_c - stack_bg
+            valid = np.abs(denom) > 20.0
+            alphas = np.where(valid, stack_res / np.where(valid, denom, 1.0), 0.0)
+            alphas = np.clip(alphas, 0.0, 0.85)
+            alpha_map = np.median(alphas, axis=0).astype(np.float32)
+            # Smoothly average across RGB if watermark is monochrome
+            alpha_gray = np.median(alpha_map, axis=2, keepdims=True)
+            return {"kind": "fixed_color", "alpha": alpha_gray, "wm_color": wm_c, "residual": np.median(stack_res, axis=0)}
+
+        # General signed linear regression per pixel: I_k ≈ slope * B_k + intercept
+        # Here slope = (1 - alpha), intercept = alpha * W.
+        # Plus median residual R = median_k(I_k - B_k) which works reliably even with small N (3~10 images).
+        med_res = np.median(stack_res, axis=0).astype(np.float32)  # (H, W, 3)
+
+        # Estimate per-pixel alpha via OLS slope across N images when background varies enough
+        mean_i = np.mean(stack_i, axis=0)
+        mean_b = np.mean(stack_bg, axis=0)
+        db = stack_bg - mean_b[None, ...]
+        di = stack_i - mean_i[None, ...]
+        var_b = np.mean(db * db, axis=0)
+        cov_ib = np.mean(db * di, axis=0)
+        has_var = var_b > 120.0
+        slope = np.where(has_var, cov_ib / np.where(has_var, var_b, 1.0), 1.0)
+        slope = np.clip(slope, 0.35, 1.0)
+        alpha_ols = np.median(1.0 - slope, axis=2, keepdims=True).astype(np.float32)
+        return {"kind": "general", "residual": med_res, "alpha_ols": alpha_ols, "mean_b": mean_b}
 
     def _invert_one(
         self,
         rgb: np.ndarray,
-        alpha_map: np.ndarray,
-        wm_color: float,
+        model: dict,
         strength: float,
-        alpha_cap: float,
         noise_gate: float,
+        blur_k: int,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Exact linear watermark inversion: B = (I - a_eff * W) / (1 - a_eff)."""
-        gate = max(0.0, noise_gate / 255.0)
-        soft = np.clip((alpha_map - gate) / max(0.01, gate + 0.03), 0.0, 1.0)
-        a_eff = np.clip(alpha_map * soft * strength, 0.0, min(0.85, alpha_cap))
-
         f = rgb.astype(np.float32)
-        restored = (f - a_eff * wm_color) / np.maximum(0.15, 1.0 - a_eff)
+
+        if model["kind"] == "fixed_color":
+            alpha = model["alpha"]
+            wm_c = float(model["wm_color"])
+            gate = max(0.0, noise_gate / 255.0)
+            # Soft threshold without attenuating strong strokes
+            mask_w = np.clip((alpha - gate) / 0.025, 0.0, 1.0)
+            a_eff = np.clip(alpha * mask_w * strength, 0.0, 0.85)
+            restored = (f - a_eff * wm_c) / np.maximum(0.15, 1.0 - a_eff)
+            out_u8 = np.clip(np.round(restored), 0, 255).astype(np.uint8)
+            mask_u8 = (a_eff[:, :, 0] > 0.04).astype(np.uint8) * 255
+            return out_u8, mask_u8
+
+        # General signed residual + contrast recovery
+        med_res = model["residual"]
+        alpha_ols = model["alpha_ols"]
+        mean_b = model["mean_b"]
+        mag = np.max(np.abs(med_res), axis=2, keepdims=True)
+        mask_w = np.clip((mag - noise_gate) / 4.0, 0.0, 1.0)
+
+        # Since R_med ≈ a*(W - mean_b), on target image I with local background bg:
+        # I - B = a*(W - B) = a*(W - mean_b) + a*(mean_b - B) ≈ R_med + a*(mean_b - bg)
+        bg = self._local_bg(rgb, blur_k)
+        delta_bg = mean_b - bg
+        # Combine signed residual with background-shift compensation
+        est_shift = (med_res + alpha_ols * delta_bg) * mask_w * strength
+        restored = f - est_shift
+        # Restore subtle contrast loss on strongly watermarked pixels
+        a_eff = np.clip(alpha_ols * mask_w * min(1.5, strength), 0.0, 0.65)
+        restored = bg + (restored - bg) / np.maximum(0.35, 1.0 - a_eff)
+
         out_u8 = np.clip(np.round(restored), 0, 255).astype(np.uint8)
-        mask_u8 = (a_eff[:, :, 0] > 0.08).astype(np.uint8) * 255
+        mask_u8 = (mag[:, :, 0] > max(6.0, noise_gate * 2.0)).astype(np.uint8) * 255
         return out_u8, mask_u8
 
     def run(self, ctx, inputs):
@@ -162,7 +211,6 @@ class MultiImageWatermarkRemoveUI(ModelUI):
                 if len(sample_imgs) < max_samples:
                     sample_imgs.append(im)
 
-        # If fewer than 2 exact same-size images, resize other images to (tw, th) for normalized watermark estimation
         resized_used = False
         if len(sample_imgs) < 2:
             resized_used = True
@@ -174,17 +222,16 @@ class MultiImageWatermarkRemoveUI(ModelUI):
                         im = cv2.resize(im, (tw, th), interpolation=cv2.INTER_AREA)
                     sample_imgs.append(im)
 
+        wm_mode = str(inputs["wm_mode"])
         strength = float(inputs["strength"])
-        alpha_est = float(inputs["alpha_est"])
         noise_gate = float(inputs["noise_gate"])
         blur_k = int(inputs["blur_k"])
         do_batch = bool(inputs["batch_export"])
         do_lama = bool(inputs["lama_refine"])
 
-        alpha_map, wm_color = self._estimate_alpha_and_color(sample_imgs, blur_k)
-        out_rgb, wm_mask = self._invert_one(target_rgb, alpha_map, wm_color, strength, max(0.5, alpha_est * 2.0), noise_gate)
+        model = self._fit_watermark(sample_imgs, blur_k, wm_mode)
+        out_rgb, wm_mask = self._invert_one(target_rgb, model, strength, noise_gate, blur_k)
 
-        # Optional LaMa secondary refinement
         lama_used = False
         if do_lama and np.any(wm_mask > 127):
             lama_entry = ctx.get_model("lama_inpaint")
@@ -197,8 +244,10 @@ class MultiImageWatermarkRemoveUI(ModelUI):
                 out_rgb = run_lama_inpaint(sess, spec, out_rgb, wm_mask, dilate_px=2, feather_px=2, keep_unmasked=True)
                 lama_used = True
 
-        # Visualize extracted watermark alpha map
-        tpl_vis = np.repeat(np.clip(alpha_map * 255.0 * 2.2, 0, 255).astype(np.uint8), 3, axis=2)
+        # Signed residual visualization (128 = neutral, bright = light watermark, dark = dark watermark)
+        res_vis = model["residual"]
+        tpl_vis = np.clip(128.0 + res_vis * 2.8, 0, 255).astype(np.uint8)
+        peak_res = float(np.max(np.abs(res_vis)))
 
         exported_count = 0
         export_dir = ""
@@ -208,11 +257,9 @@ class MultiImageWatermarkRemoveUI(ModelUI):
             targets = same_size_files if same_size_files else files
             for fp in targets:
                 im = _read_rgb(fp)
-                if im is None:
+                if im is None or im.shape[:2] != (th, tw):
                     continue
-                if im.shape[:2] != (th, tw):
-                    continue
-                fixed, _ = self._invert_one(im, alpha_map, wm_color, strength, max(0.5, alpha_est * 2.0), noise_gate)
+                fixed, _ = self._invert_one(im, model, strength, noise_gate, blur_k)
                 _save_rgb(os.path.join(export_dir, os.path.basename(fp)), fixed)
                 exported_count += 1
 
@@ -220,8 +267,10 @@ class MultiImageWatermarkRemoveUI(ModelUI):
             "compare": (target_rgb, out_rgb),
             "template_vis": tpl_vis,
             "info": {
+                "反推模式": wm_mode,
                 "参与反推图片数": len(sample_imgs),
                 "尺寸对齐方式": "缩放对齐" if resized_used else "原尺寸精确对齐",
+                "峰值水印亮度差": f"{peak_res:.1f} / 255",
                 "提取水印像素占比": f"{float(np.mean(wm_mask > 127)) * 100:.2f}%",
                 "联动 LaMa 二次精修": lama_used,
                 "批量导出数量": exported_count,

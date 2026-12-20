@@ -74,13 +74,13 @@ class DownloadTask:
 # Classic lightweight ONNX models hosted directly on Hugging Face for one-click testing
 CURATED_MODELS: list[CuratedModel] = [
     CuratedModel(
-        key="mobilenetv3_small",
-        name="MobileNetV3-Small 图像分类",
-        repo_id="Xenova/mobilenet_v3_small_100",
+        key="mobilenetv4_small",
+        name="MobileNetV4-Small 图像分类",
+        repo_id="onnx-community/mobilenetv4_conv_small.e2400_r224_in1k",
         task="image-classification",
         files=["onnx/model_quantized.onnx", "config.json"],
         primary_file="onnx/model_quantized.onnx",
-        size_hint="~2.8 MB",
+        size_hint="~3.7 MB",
         description="超轻量级 ImageNet-1000 图像分类模型，下载极快，适合测试 TopKBarOutput 分类柱状图。",
         tags=["vision", "classification", "fast"],
     ),

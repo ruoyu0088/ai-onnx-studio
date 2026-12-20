@@ -1,4 +1,4 @@
-"""MobileNetV3-Small 图像分类专属 UI (Hugging Face 精选测试模型)."""
+"""MobileNetV4-Small 图像分类专属 UI (Hugging Face 精选测试模型)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ import numpy as np
 from ui_sdk import ImageInput, ModelUI, SteppedSlider, TopKBarOutput
 
 
-class MobileNetV3ClassifierUI(ModelUI):
-    title = "MobileNetV3 图像分类 (ImageNet-1000)"
+class MobileNetV4ClassifierUI(ModelUI):
+    title = "MobileNetV4-Small 图像分类 (ImageNet-1000)"
     description = "读取同目录 config.json 类别标签，输出 Top-K 概率条形图。"
 
     def build_inputs(self):
@@ -31,17 +31,15 @@ class MobileNetV3ClassifierUI(ModelUI):
         if labels is not None:
             return labels
         labels = {}
-        cfg_path = ctx.path_in_dir("config.json")
-        if not os.path.isfile(cfg_path):
-            # Also check parent directory when model lives in onnx/ subfolder
-            cfg_path = os.path.join(os.path.dirname(ctx.model_dir), "config.json")
-        if os.path.isfile(cfg_path):
-            try:
-                data = json.loads(open(cfg_path, encoding="utf-8").read())
-                for k, v in (data.get("id2label") or {}).items():
-                    labels[int(k)] = str(v)
-            except Exception:
-                pass
+        for cand in (ctx.path_in_dir("config.json"), os.path.join(os.path.dirname(ctx.model_dir), "config.json")):
+            if os.path.isfile(cand):
+                try:
+                    data = json.loads(open(cand, encoding="utf-8").read())
+                    for k, v in (data.get("id2label") or {}).items():
+                        labels[int(k)] = str(v)
+                    break
+                except Exception:
+                    pass
         ctx.set_cache("id2label", labels)
         return labels
 
@@ -55,7 +53,7 @@ class MobileNetV3ClassifierUI(ModelUI):
         mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
         std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
         img = (img - mean) / std
-        tensor = np.transpose(img, (2, 0, 1))[None, ...]
+        tensor = np.transpose(img, (2, 0, 1))[None, ...].astype(np.float32)
 
         logits = ctx.ort_session.run(None, {inp.name: tensor})[0][0]
         logits = logits - np.max(logits)

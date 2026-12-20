@@ -549,7 +549,7 @@ class PlaygroundTab:
 
         imgui.spacing()
         imgui.text("3. 代码预览与微调（点击右下角「保存并热加载」立即生效）：")
-        self._ai_editor.render(-1.0, max(180.0, imgui.get_content_region_avail().y - 6.0))
+        self._ai_editor.render(width=-1.0, height=max(180.0, imgui.get_content_region_avail().y - 6.0))
 
     def _apply_editor_code(self) -> None:
         if self.entry is None:

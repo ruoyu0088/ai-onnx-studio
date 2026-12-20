@@ -1,19 +1,16 @@
-"""Playground tab: model introspection, ergonomic inputs, visual outputs, and AI UI codegen modal."""
+"""Playground tab: top model toolbar, 50/50 adjustable two-pane I/O, bottom model info, and AI UI modal."""
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 import traceback
 from typing import TYPE_CHECKING, Any
 
-from imgui_bundle import imgui
+from imgui_bundle import ImVec2, imgui
 from imgui_kit import (
     Card,
     CodeEditor,
-    CollapsibleCard,
-    MetricCard,
     ModalDialog,
     SplitPane,
     StatusBadge,
@@ -23,7 +20,6 @@ from imgui_kit import (
     danger_button,
     open_in_explorer,
     purple_button,
-    success_button,
     teal_button,
     tooltip,
 )
@@ -37,7 +33,7 @@ from ai_codegen import (
     save_custom_ui,
 )
 from core import ModelEntry, ModelSpec, get_registry, get_runtime_manager
-from ui_sdk import AutoModelUI, ImageInput, ModelUI, RunContext
+from ui_sdk import AutoModelUI, ImageInput, ModelUI, RunContext, VideoFrameInput
 
 if TYPE_CHECKING:
     from .app import AIOnnxStudioApp
@@ -62,29 +58,32 @@ class PlaygroundTab:
         self._pending_error: str | None = None
         self._pending_latency: float | None = None
         self._lock = threading.Lock()
+        self._io_width_initialized: bool = False
 
-        # Layout splits: Left (model info) | Right (Inputs | Outputs)
+        # Middle: Adjustable 50/50 two-column SplitPane (Inputs | Outputs)
         self._io_split = SplitPane(
             "##pg_io_split",
             self._render_inputs_pane,
             self._render_outputs_pane,
             orientation="horizontal",
-            size=420.0,
-            min_size=260.0,
-            max_size=680.0,
-            min_other=300.0,
+            size=600.0,
+            min_size=280.0,
+            max_size=1400.0,
+            min_other=280.0,
         )
-        self._main_split = SplitPane(
-            "##pg_main_split",
-            self._render_left_pane,
-            self._io_split,
-            orientation="horizontal",
-            size=275.0,
-            min_size=210.0,
-            max_size=440.0,
-            min_other=520.0,
+        # Vertical SplitPane: Top (50/50 I/O) | Bottom (Model Info)
+        self._v_split = SplitPane(
+            "##pg_v_split",
+            self._render_io_area,
+            self._render_bottom_model_info,
+            orientation="vertical",
+            size=135.0,
+            fixed_pane="second",
+            min_size=80.0,
+            max_size=360.0,
+            min_other=260.0,
+            collapsed=False,
         )
-        self._latency_card = MetricCard("##pg_lat_card", "最近推理耗时", tone="accent", unit="ms", sparkline_height=34.0)
 
         # AI Custom UI Generator Modal state
         self._ai_user_req: str = ""
@@ -175,14 +174,21 @@ class PlaygroundTab:
                 if w.paste_from_clipboard():
                     self.app.toast("已从剪贴板粘贴图片到输入区", "ok")
                     return True
+            elif isinstance(w, VideoFrameInput):
+                if w._paste_image():
+                    self.app.toast("已从剪贴板粘贴图片到输入区", "ok")
+                    return True
         return False
 
     @property
-    def is_recording_audio(self) -> bool:
+    def is_active_media(self) -> bool:
         if self.model_ui is None:
             return False
         for w in self.model_ui.inputs:
             if getattr(w, "is_recording", False):
+                return True
+        for w in self.model_ui.outputs:
+            if getattr(w, "is_playing", False):
                 return True
         return False
 
@@ -269,19 +275,23 @@ class PlaygroundTab:
 
     def render(self) -> None:
         self.poll_results()
+        self._render_top_model_toolbar()
         avail = imgui.get_content_region_avail()
-        self._main_split.render(avail.x, avail.y)
+        self._v_split.render(avail.x, max(160.0, avail.y))
 
     def render_modals(self) -> None:
         self._ai_modal.render()
 
-    def _render_left_pane(self) -> None:
+    def _render_top_model_toolbar(self) -> None:
         th = current_theme()
         models = get_registry().list_models()
-
-        with Card("##pg_model_sel", "当前模型"):
+        bar_h = imgui.get_frame_height() + imgui.get_style().window_padding.y * 2 + 2.0
+        no_scroll = imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse
+        imgui.push_style_color(imgui.Col_.child_bg, th.card_bg)
+        if imgui.begin_child("##pg_top_bar", ImVec2(0.0, bar_h), imgui.ChildFlags_.borders, no_scroll):
+            # Model selector
             cur_label = self.entry.name if self.entry else "（未选择模型）"
-            imgui.set_next_item_width(-1.0)
+            imgui.set_next_item_width(230.0)
             if imgui.begin_combo("##model_pick", cur_label):
                 for m in models:
                     tag = " [专属UI]" if m.has_custom_ui else " [自动]"
@@ -293,91 +303,82 @@ class PlaygroundTab:
                 imgui.end_combo()
 
             if self.entry is not None:
-                imgui.spacing()
+                imgui.same_line()
                 StatusBadge(
-                    "专属 UI 脚本" if self.is_custom_ui else "自动生成 UI",
+                    "专属 UI" if self.is_custom_ui else "自动 UI",
                     tone="ok" if self.is_custom_ui else "info",
                 ).render()
-                imgui.same_line()
-                imgui.text_colored(th.text_muted, f"{self.entry.size_mb:.1f} MB")
 
-                imgui.spacing()
+                imgui.same_line()
+                with accent_button(th):
+                    imgui.begin_disabled(self.running)
+                    if imgui.button("推理运行中...###run_btn" if self.running else "运行推理 (Ctrl+Enter)###run_btn"):
+                        self.trigger_run()
+                    imgui.end_disabled()
+
+                imgui.same_line()
+                if imgui.button("清空输出"):
+                    if self.model_ui is not None:
+                        self.model_ui.clear_outputs()
+                    self.run_error = ""
+
+                imgui.same_line()
                 with purple_button(th):
-                    if imgui.button("AI 定制 / 编辑 UI", imgui.ImVec2(-1.0, 0.0)):
+                    if imgui.button("AI 定制 UI"):
                         self.open_ai_modal()
                 if imgui.is_item_hovered():
-                    tooltip("复制含底层 SDK 文档与模型规格的提示词给 ChatGPT/DeepSeek，并粘贴代码动态热加载")
+                    tooltip("复制提示词给 ChatGPT / DeepSeek 并粘贴代码热加载")
 
-                if imgui.button("一键复制提示词", imgui.ImVec2(-1.0, 0.0)):
+                imgui.same_line()
+                if imgui.button("复制提示词"):
                     self.copy_prompt_shortcut()
 
                 if self.is_custom_ui:
-                    if imgui.button("热重载脚本", imgui.ImVec2((imgui.get_content_region_avail().x - 6) * 0.5, 0.0)):
+                    imgui.same_line()
+                    if imgui.button("热重载"):
                         self.load_model(self.entry, force_auto=False)
                     imgui.same_line()
-                    if imgui.button("切回自动 UI", imgui.ImVec2(-1.0, 0.0)):
+                    if imgui.button("自动 UI"):
                         self.load_model(self.entry, force_auto=True)
                 elif self.entry.has_custom_ui:
+                    imgui.same_line()
                     with teal_button(th):
-                        if imgui.button("切换到专属 UI", imgui.ImVec2(-1.0, 0.0)):
+                        if imgui.button("切回专属 UI"):
                             self.load_model(self.entry, force_auto=False)
 
-        if self.last_latency_ms > 0.0:
-            self._latency_card.render(
-                f"{self.last_latency_ms:.1f}",
-                delta=f"{1000.0 / max(0.01, self.last_latency_ms):.1f} FPS",
-                delta_tone="ok",
-                history=self.latency_history,
-            )
+                imgui.same_line()
+                info_lbl = "展开模型信息" if self._v_split.collapsed else "收起模型信息"
+                if imgui.button(f"{info_lbl}###toggle_info"):
+                    self._v_split.toggle_collapsed()
 
-        if self.spec is not None:
-            with Card("##pg_spec", "模型张量规格", auto_height=False, height=max(160.0, imgui.get_content_region_avail().y), scrollable=True):
-                if self.spec.error:
-                    imgui.text_colored(th.amber, self.spec.error)
-                imgui.text_colored(th.accent, f"Inputs ({len(self.spec.inputs)})")
-                for t in self.spec.inputs:
-                    imgui.bullet_text(f"{t.name}")
-                    imgui.indent(14.0)
-                    imgui.text_colored(th.text_muted, f"{t.short_dtype}{t.shape_str}")
-                    imgui.unindent(14.0)
-                imgui.spacing()
-                imgui.text_colored(th.cyan, f"Outputs ({len(self.spec.outputs)})")
-                for t in self.spec.outputs:
-                    imgui.bullet_text(f"{t.name}")
-                    imgui.indent(14.0)
-                    imgui.text_colored(th.text_muted, f"{t.short_dtype}{t.shape_str}")
-                    imgui.unindent(14.0)
-                if self.spec.sibling_files:
-                    imgui.spacing()
-                    imgui.text_colored(th.text_muted, f"同目录文件 ({len(self.spec.sibling_files)})")
-                    for fn in self.spec.sibling_files[:12]:
-                        imgui.bullet_text(fn)
+                if self.last_latency_ms > 0.0:
+                    imgui.same_line()
+                    imgui.text_colored(th.green, f"耗时: {self.last_latency_ms:.1f} ms")
+        imgui.end_child()
+        imgui.pop_style_color()
+
+    def _render_io_area(self) -> None:
+        avail = imgui.get_content_region_avail()
+        if not self._io_width_initialized and avail.x > 400.0:
+            self._io_split.pane_size = avail.x * 0.5
+            self._io_width_initialized = True
+        self._io_split.render(avail.x, avail.y)
 
     def _render_inputs_pane(self) -> None:
         th = current_theme()
         if self.model_ui is None or self.entry is None:
-            imgui.text_colored(th.text_muted, "请在左侧选择一个模型，或前往「模型探索 (HF)」下载测试模型。")
+            imgui.text_colored(th.text_muted, "请在上方工具栏选择一个模型，或前往「模型探索 (HF)」下载测试模型。")
             return
 
-        title = self.model_ui.title or self.entry.name
-        imgui.text(title)
-        if self.model_ui.description:
-            imgui.text_wrapped(self.model_ui.description)
-
-        imgui.spacing()
-        with accent_button(th):
-            imgui.begin_disabled(self.running)
-            btn_lbl = "推理运行中..." if self.running else "运行推理 (Ctrl+Enter)"
-            if imgui.button(btn_lbl, imgui.ImVec2(-110.0, 32.0)):
-                self.trigger_run()
-            imgui.end_disabled()
-        imgui.same_line()
-        if imgui.button("清空输出", imgui.ImVec2(-1.0, 32.0)):
-            self.model_ui.clear_outputs()
-            self.run_error = ""
-
-        imgui.separator()
-        if imgui.begin_child("##pg_in_scroll", imgui.ImVec2(0.0, 0.0), imgui.ChildFlags_.none):
+        if imgui.begin_child("##pg_in_scroll", ImVec2(0.0, 0.0), imgui.ChildFlags_.borders):
+            title = self.model_ui.title or self.entry.name
+            imgui.text_colored(th.accent, f"输入面板 — {title}")
+            if self.model_ui.description:
+                imgui.push_style_color(imgui.Col_.text, th.text_muted)
+                imgui.text_wrapped(self.model_ui.description)
+                imgui.pop_style_color()
+            imgui.separator()
+            imgui.spacing()
             for idx, w in enumerate(self.model_ui.inputs):
                 if idx > 0:
                     imgui.spacing()
@@ -393,33 +394,37 @@ class PlaygroundTab:
             imgui.text_colored(th.text_muted, "输出可视化区域")
             return
 
-        if self.ui_error or self.run_error:
-            err_text = self.run_error or self.ui_error
-            with Card("##pg_err_card", "运行 / 脚本报错（主程序已隔离保护）"):
-                imgui.text_colored(th.red, "检测到异常，可直接复制报错修复提示词给 ChatGPT / DeepSeek：")
-                with danger_button(th):
-                    if imgui.button("复制报错修复提示词"):
-                        code = self.ui_source_code
-                        if not code and self.entry.ui_script_path.is_file():
-                            code = self.entry.ui_script_path.read_text(encoding="utf-8", errors="replace")
-                        fix_prompt = build_fix_prompt(self.entry, self.spec, code, err_text)  # type: ignore[arg-type]
-                        copy_text(fix_prompt)
-                        self.app.toast("已复制报错修复提示词！", "ok")
-                imgui.same_line()
-                if imgui.button("打开 AI 代码编辑器"):
-                    self.open_ai_modal()
-                imgui.same_line()
-                if imgui.button("清除报错"):
-                    self.ui_error = ""
-                    self.run_error = ""
-                imgui.input_text_multiline(
-                    "##err_tb",
-                    err_text,
-                    imgui.ImVec2(-1.0, 120.0),
-                    imgui.InputTextFlags_.read_only,
-                )
+        if imgui.begin_child("##pg_out_scroll", ImVec2(0.0, 0.0), imgui.ChildFlags_.borders):
+            imgui.text_colored(th.cyan, "输出可视化面板")
+            imgui.separator()
+            imgui.spacing()
 
-        if imgui.begin_child("##pg_out_scroll", imgui.ImVec2(0.0, 0.0), imgui.ChildFlags_.none):
+            if self.ui_error or self.run_error:
+                err_text = self.run_error or self.ui_error
+                with Card("##pg_err_card", "运行 / 脚本报错（主程序已隔离保护）"):
+                    imgui.text_colored(th.red, "检测到异常，可直接复制报错修复提示词给 ChatGPT / DeepSeek：")
+                    with danger_button(th):
+                        if imgui.button("复制报错修复提示词"):
+                            code = self.ui_source_code
+                            if not code and self.entry.ui_script_path.is_file():
+                                code = self.entry.ui_script_path.read_text(encoding="utf-8", errors="replace")
+                            fix_prompt = build_fix_prompt(self.entry, self.spec, code, err_text)  # type: ignore[arg-type]
+                            copy_text(fix_prompt)
+                            self.app.toast("已复制报错修复提示词！", "ok")
+                    imgui.same_line()
+                    if imgui.button("打开 AI 代码编辑器"):
+                        self.open_ai_modal()
+                    imgui.same_line()
+                    if imgui.button("清除报错"):
+                        self.ui_error = ""
+                        self.run_error = ""
+                    imgui.input_text_multiline(
+                        "##err_tb",
+                        err_text,
+                        ImVec2(-1.0, 120.0),
+                        imgui.InputTextFlags_.read_only,
+                    )
+
             for idx, w in enumerate(self.model_ui.outputs):
                 if idx > 0:
                     imgui.spacing()
@@ -431,6 +436,45 @@ class PlaygroundTab:
                     imgui.text_colored(th.red, f"输出组件 {w.key} 渲染出错: {exc}")
         imgui.end_child()
 
+    def _render_bottom_model_info(self) -> None:
+        th = current_theme()
+        if self.spec is None or self.entry is None:
+            imgui.text_colored(th.text_muted, "未加载模型")
+            return
+
+        if imgui.begin_child("##pg_bottom_info", ImVec2(0.0, 0.0), imgui.ChildFlags_.borders):
+            imgui.text_colored(th.text_muted, f"模型路径: {self.entry.model_path}  ({self.entry.size_mb:.2f} MB)")
+            if self.spec.error:
+                imgui.same_line()
+                imgui.text_colored(th.amber, f"  |  {self.spec.error}")
+            imgui.separator()
+
+            if imgui.begin_table("##pg_info_cols", 3, imgui.TableFlags_.resizable | imgui.TableFlags_.borders_inner_v):
+                imgui.table_setup_column("Inputs", imgui.TableColumnFlags_.width_stretch)
+                imgui.table_setup_column("Outputs", imgui.TableColumnFlags_.width_stretch)
+                imgui.table_setup_column("同目录辅助文件 / 元信息", imgui.TableColumnFlags_.width_stretch)
+                imgui.table_next_row()
+
+                imgui.table_set_column_index(0)
+                imgui.text_colored(th.accent, f"Inputs ({len(self.spec.inputs)})")
+                for t in self.spec.inputs:
+                    imgui.bullet_text(f"{t.name}: {t.short_dtype}{t.shape_str}")
+
+                imgui.table_set_column_index(1)
+                imgui.text_colored(th.cyan, f"Outputs ({len(self.spec.outputs)})")
+                for t in self.spec.outputs:
+                    imgui.bullet_text(f"{t.name}: {t.short_dtype}{t.shape_str}")
+
+                imgui.table_set_column_index(2)
+                imgui.text_colored(th.text_muted, f"辅助文件 ({len(self.spec.sibling_files)})")
+                if self.spec.producer_name:
+                    imgui.text_colored(th.text_muted, f"Producer: {self.spec.producer_name}")
+                for fn in self.spec.sibling_files[:8]:
+                    imgui.bullet_text(fn)
+
+                imgui.end_table()
+        imgui.end_child()
+
     def _render_ai_modal_body(self) -> None:
         th = current_theme()
         if self.entry is None or self.spec is None:
@@ -439,7 +483,6 @@ class PlaygroundTab:
         imgui.text_colored(th.text_muted, f"目标模型: {self.entry.name}  |  脚本路径: {self.entry.ui_script_path}")
         imgui.spacing()
 
-        # Step 1: User requirement + Copy Prompt
         imgui.text("1. 输入你对这个模型界面的定制要求（可选），然后复制提示词发给 ChatGPT / DeepSeek：")
         _, self._ai_user_req = imgui.input_text_with_hint(
             "##ai_req",
@@ -469,12 +512,11 @@ class PlaygroundTab:
         imgui.separator()
         imgui.spacing()
 
-        # Step 2: Paste raw LLM reply & extract Python code
         imgui.text("2. 将 ChatGPT / DeepSeek 的完整回复粘贴到下方，点击提取代码：")
         _, self._ai_paste_raw = imgui.input_text_multiline(
             "##ai_paste",
             self._ai_paste_raw,
-            imgui.ImVec2(-1.0, 90.0),
+            ImVec2(-1.0, 90.0),
         )
         with teal_button(th):
             if imgui.button("从回复中提取并校验 Python 代码"):

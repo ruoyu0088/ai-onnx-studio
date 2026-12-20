@@ -464,7 +464,7 @@ class ImageInput(InputWidget):
         label: str = "输入图片",
         *,
         allow_camera: bool = True,
-        preview_height: float = 210.0,
+        preview_height: float = 380.0,
         tooltip: str = "",
     ) -> None:
         super().__init__(key, label, tooltip)
@@ -567,7 +567,7 @@ class ImageInput(InputWidget):
 class ImageBoxInput(InputWidget):
     """Image + bounding box selector with zoom/pan, top-layer box drawing, popout modal, and keyboard stepping."""
 
-    def __init__(self, key: str, label: str = "输入图片与目标框", *, preview_height: float = 240.0) -> None:
+    def __init__(self, key: str, label: str = "输入图片与目标框", *, preview_height: float = 380.0) -> None:
         super().__init__(key, label)
         self._img_in = ImageInput(f"{key}_img", label=label, preview_height=1.0)
         self.preview_height = preview_height
@@ -746,7 +746,7 @@ class ImageBoxInput(InputWidget):
 class ImagePointInput(InputWidget):
     """Image + interactive foreground(left-click) / background(Shift+left-click) prompt points with zoom/pan & popout."""
 
-    def __init__(self, key: str, label: str = "输入图片与提示点", *, preview_height: float = 240.0) -> None:
+    def __init__(self, key: str, label: str = "输入图片与提示点", *, preview_height: float = 380.0) -> None:
         super().__init__(key, label)
         self._img_in = ImageInput(f"{key}_img", label=label, preview_height=1.0)
         self._canvas = InteractiveImageCanvas(
@@ -837,20 +837,42 @@ class ImagePointInput(InputWidget):
 
 
 class VideoFrameInput(InputWidget):
-    """Video file loader with keyboard-stepped frame scrubber + zoom/pan canvas."""
+    """Video or image loader with frame picker, optional video segment range [start, end], and optional target box."""
 
-    def __init__(self, key: str, label: str = "输入视频帧", *, preview_height: float = 200.0) -> None:
+    def __init__(
+        self,
+        key: str,
+        label: str = "视频 / 图像输入",
+        *,
+        preview_height: float = 380.0,
+        enable_range: bool = True,
+        enable_box: bool = False,
+        allow_image: bool = True,
+    ) -> None:
         super().__init__(key, label)
         self.preview_height = preview_height
+        self.enable_range = enable_range
+        self.enable_box = enable_box
+        self.allow_image = allow_image
         self._path = ""
+        self._is_video = False
         self._total_frames = 0
         self._fps = 30.0
         self._frame_rgb: np.ndarray | None = None
-        self._frame_slider = SteppedSlider(f"{key}_f", "帧号 (方向键逐帧步进)", min_val=0, max_val=100, default=0, step=1, is_int=True)
+        self._frame_slider = SteppedSlider(f"{key}_f", "当前预览帧 (方向键逐帧步进)", min_val=0, max_val=100, default=0, step=1, is_int=True)
+        self._start_slider = SteppedSlider(f"{key}_s", "处理片段起始帧", min_val=0, max_val=100, default=0, step=1, is_int=True)
+        self._end_slider = SteppedSlider(f"{key}_e", "处理片段结束帧", min_val=0, max_val=100, default=100, step=1, is_int=True)
+        self._nx = SteppedSlider(f"{key}_nx", "框 X (归一化)", min_val=0.0, max_val=0.95, default=0.30, step=0.02)
+        self._ny = SteppedSlider(f"{key}_ny", "框 Y (归一化)", min_val=0.0, max_val=0.95, default=0.25, step=0.02)
+        self._nw = SteppedSlider(f"{key}_nw", "框 宽 W", min_val=0.04, max_val=1.0, default=0.40, step=0.02)
+        self._nh = SteppedSlider(f"{key}_nh", "框 高 H", min_val=0.04, max_val=1.0, default=0.45, step=0.02)
+        self._dragging = False
+        self._drag_start = (0.0, 0.0)
+        self._box_changed_frame = False
         self._canvas = InteractiveImageCanvas(
             f"##vid_prev_{key}",
-            title=f"视频帧大图查看 - {self.label}",
-            placeholder="请选择视频文件",
+            title=f"大图精确操作 - {self.label}",
+            placeholder="请选择视频文件" + ("或静态图片" if allow_image else ""),
         )
 
     def _open_video(self, path: str) -> None:
@@ -860,15 +882,49 @@ class VideoFrameInput(InputWidget):
         if not cap.isOpened():
             return
         self._path = path
+        self._is_video = True
         self._total_frames = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1))
         self._fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
         cap.release()
-        self._frame_slider.max_val = max(0, self._total_frames - 1)
+        last_idx = max(0, self._total_frames - 1)
+        self._frame_slider.max_val = last_idx
+        self._start_slider.max_val = last_idx
+        self._end_slider.max_val = last_idx
         self._frame_slider.set_value(0)
+        self._start_slider.set_value(0)
+        # Default segment: up to first 5 seconds so first run is snappy
+        default_end = min(last_idx, max(1, int(round(self._fps * 5.0))))
+        self._end_slider.set_value(default_end)
         self._read_frame(0)
+        self._canvas.reset_view()
+
+    def _open_image(self, path: str) -> None:
+        rgb = _load_image_rgb(path)
+        if rgb is None:
+            return
+        self._path = path
+        self._is_video = False
+        self._total_frames = 1
+        self._fps = 30.0
+        self._frame_rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
+        self._canvas.set_array(_rgb_to_rgba(self._frame_rgb))
+        self._canvas.reset_view()
+
+    def _paste_image(self) -> bool:
+        rgb = _grab_clipboard_rgb()
+        if rgb is None:
+            return False
+        self._path = ""
+        self._is_video = False
+        self._total_frames = 1
+        self._fps = 30.0
+        self._frame_rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
+        self._canvas.set_array(_rgb_to_rgba(self._frame_rgb))
+        self._canvas.reset_view()
+        return True
 
     def _read_frame(self, idx: int) -> None:
-        if not self._path:
+        if not self._path or not self._is_video:
             return
         cap = cv2.VideoCapture(self._path)
         if not cap.isOpened():
@@ -883,44 +939,203 @@ class VideoFrameInput(InputWidget):
             cap.release()
 
     def get_value(self) -> dict[str, Any]:
+        s_idx = int(self._start_slider.get_value()) if self._is_video else 0
+        e_idx = int(self._end_slider.get_value()) if self._is_video else 0
+        if e_idx < s_idx:
+            s_idx, e_idx = e_idx, s_idx
+        nx = float(self._nx.get_value())
+        ny = float(self._ny.get_value())
+        nw = min(1.0 - nx, float(self._nw.get_value()))
+        nh = min(1.0 - ny, float(self._nh.get_value()))
+        if self._frame_rgb is not None:
+            h, w = self._frame_rgb.shape[:2]
+            box = (int(round(nx * w)), int(round(ny * h)), max(4, int(round(nw * w))), max(4, int(round(nh * h))))
+        else:
+            box = (0, 0, 0, 0)
         return {
             "frame": self._frame_rgb,
-            "frame_idx": int(self._frame_slider.get_value()),
+            "is_video": self._is_video,
+            "frame_idx": int(self._frame_slider.get_value()) if self._is_video else 0,
+            "start_frame": s_idx,
+            "end_frame": e_idx,
             "fps": self._fps,
             "path": self._path,
             "total_frames": self._total_frames,
+            "box": box,
+            "norm_box": (nx, ny, nw, nh),
         }
 
     def set_value(self, value: Any) -> None:
         if isinstance(value, str):
-            self._open_video(value)
+            low = value.lower()
+            if low.endswith((".png", ".jpg", ".jpeg", ".bmp", ".webp")):
+                self._open_image(value)
+            else:
+                self._open_video(value)
+        elif isinstance(value, np.ndarray) and value.ndim == 3:
+            self._path = ""
+            self._is_video = False
+            self._total_frames = 1
+            self._frame_rgb = np.ascontiguousarray(value[:, :, :3], dtype=np.uint8)
+            self._canvas.set_array(_rgb_to_rgba(self._frame_rgb))
+            self._canvas.reset_view()
+
+    def _draw_box_overlay(self, dl: Any, ox: float, oy: float, dw: float, dh: float, hovered: bool) -> None:
+        if self._frame_rgb is None or not self.enable_box:
+            return
+        if hovered and imgui.is_mouse_clicked(imgui.MouseButton_.left):
+            mp = imgui.get_mouse_pos()
+            self._dragging = True
+            self._drag_start = (
+                float(np.clip((mp.x - ox) / max(1.0, dw), 0.0, 1.0)),
+                float(np.clip((mp.y - oy) / max(1.0, dh), 0.0, 1.0)),
+            )
+        if self._dragging:
+            if imgui.is_mouse_down(imgui.MouseButton_.left):
+                mp = imgui.get_mouse_pos()
+                ex = float(np.clip((mp.x - ox) / max(1.0, dw), 0.0, 1.0))
+                ey = float(np.clip((mp.y - oy) / max(1.0, dh), 0.0, 1.0))
+                x0, y0 = min(self._drag_start[0], ex), min(self._drag_start[1], ey)
+                w0, h0 = max(0.02, abs(ex - self._drag_start[0])), max(0.02, abs(ey - self._drag_start[1]))
+                self._nx.set_value(x0)
+                self._ny.set_value(y0)
+                self._nw.set_value(w0)
+                self._nh.set_value(h0)
+                self._box_changed_frame = True
+            else:
+                self._dragging = False
+
+        nx, ny = float(self._nx.get_value()), float(self._ny.get_value())
+        nw, nh = float(self._nw.get_value()), float(self._nh.get_value())
+        x1, y1 = ox + nx * dw, oy + ny * dh
+        x2, y2 = ox + min(1.0, nx + nw) * dw, oy + min(1.0, ny + nh) * dh
+        p0, p1 = imgui.ImVec2(x1, y1), imgui.ImVec2(x2, y2)
+        th = current_theme()
+        dl.add_rect_filled(p0, p1, u32(with_alpha(th.accent, 0.20)), 2.0)
+        dl.add_rect(imgui.ImVec2(x1 - 1, y1 - 1), imgui.ImVec2(x2 + 1, y2 + 1), u32(imgui.ImVec4(0.0, 0.0, 0.0, 0.75)), 2.0, 3.0)
+        dl.add_rect(p0, p1, u32(th.amber), 2.0, 2.2)
+        for cx, cy in ((x1, y1), (x2, y1), (x1, y2), (x2, y2)):
+            dl.add_circle_filled(imgui.ImVec2(cx, cy), 4.0, u32(th.amber))
+
+        ih, iw = self._frame_rgb.shape[:2]
+        tag = f"({int(round(nx * iw))}, {int(round(ny * ih))}) {max(1, int(round(nw * iw)))}x{max(1, int(round(nh * ih)))}"
+        tsz = imgui.calc_text_size(tag)
+        ty = max(oy, y1 - tsz.y - 6.0)
+        dl.add_rect_filled(imgui.ImVec2(x1, ty), imgui.ImVec2(x1 + tsz.x + 8.0, ty + tsz.y + 4.0), u32(imgui.ImVec4(0.0, 0.0, 0.0, 0.78)), 3.0)
+        dl.add_text(imgui.ImVec2(x1 + 4.0, ty + 2.0), u32(th.amber), tag)
+
+    def _render_popout_footer(self) -> None:
+        if self._is_video and self._total_frames > 1:
+            if self._frame_slider.render():
+                self._read_frame(int(self._frame_slider.get_value()))
+        if self.enable_box:
+            avail_w = imgui.get_content_region_avail().x
+            col_w = max(140.0, (avail_w - 18.0) * 0.25)
+            for idx, sl in enumerate((self._nx, self._ny, self._nw, self._nh)):
+                if idx > 0:
+                    imgui.same_line()
+                imgui.begin_group()
+                imgui.begin_child(f"##vbf_{idx}_{self.key}", imgui.ImVec2(col_w, 54.0), imgui.ChildFlags_.none)
+                if sl.render():
+                    self._box_changed_frame = True
+                imgui.end_child()
+                imgui.end_group()
 
     def render(self) -> bool:
+        self._box_changed_frame = False
         changed = False
+        th = current_theme()
         imgui.push_id(f"vid_in_{self.key}")
         try:
             imgui.text(self.label)
-            if imgui.button("选择视频"):
-                dialogs = current_dialogs()
-                if dialogs is not None:
-                    dialogs.open_file(
-                        "选择视频",
-                        filters=["Videos", "*.mp4 *.avi *.mov *.mkv *.webm", "All Files", "*"],
-                        callback=lambda p: self._open_video(p) if p else None,
-                    )
             if self._path:
                 imgui.same_line()
-                imgui.text_colored(current_theme().text_muted, f"{os.path.basename(self._path)} ({self._total_frames} 帧)")
-            if self._total_frames > 1:
+                if self._is_video:
+                    dur = self._total_frames / max(1.0, self._fps)
+                    imgui.text_colored(th.text_muted, f"{os.path.basename(self._path)} ({self._total_frames} 帧, {self._fps:.1f}fps, {dur:.1f}s)")
+                elif self._frame_rgb is not None:
+                    imgui.text_colored(th.text_muted, f"{os.path.basename(self._path)} ({self._frame_rgb.shape[1]}×{self._frame_rgb.shape[0]})")
+
+            with accent_button(th):
+                if imgui.button("选择视频文件"):
+                    dialogs = current_dialogs()
+                    if dialogs is not None:
+                        dialogs.open_file(
+                            "选择视频文件",
+                            filters=["Videos", "*.mp4 *.avi *.mov *.mkv *.webm", "All Files", "*"],
+                            callback=lambda p: self._open_video(p) if p else None,
+                        )
+            if self.allow_image:
+                imgui.same_line()
+                if imgui.button("选择图片"):
+                    dialogs = current_dialogs()
+                    if dialogs is not None:
+                        dialogs.open_file(
+                            "选择图片",
+                            filters=["Images", "*.png *.jpg *.jpeg *.bmp *.webp", "All Files", "*"],
+                            callback=lambda p: self._open_image(p) if p else None,
+                        )
+                imgui.same_line()
+                if imgui.button("粘贴剪贴板"):
+                    if self._paste_image():
+                        changed = True
+
+            hint = "左键画框 / 右键平移 / 滚轮缩放" if self.enable_box else "滚轮缩放 / 拖动平移"
+            self._canvas.render_toolbar(hint_text=hint)
+            self._canvas.render_canvas(
+                width=0.0,
+                height=self.preview_height,
+                allow_left_pan=not self.enable_box,
+                on_overlay=self._draw_box_overlay if self.enable_box else None,
+            )
+            self._canvas.render_popout_modal(
+                allow_left_pan=not self.enable_box,
+                hint_text="左键画框 | 右键平移 | 滚轮缩放" if self.enable_box else "滚轮缩放 | 左/右键拖动平移",
+                on_overlay=self._draw_box_overlay if self.enable_box else None,
+                footer_fn=self._render_popout_footer if (self.enable_box or (self._is_video and self._total_frames > 1)) else None,
+            )
+
+            if self._is_video and self._total_frames > 1:
                 if self._frame_slider.render():
                     self._read_frame(int(self._frame_slider.get_value()))
                     changed = True
-            self._canvas.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
-            self._canvas.render_canvas(width=0.0, height=self.preview_height, allow_left_pan=True)
-            self._canvas.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
+                if self.enable_range:
+                    cur_f = int(self._frame_slider.get_value())
+                    if imgui.small_button("设为片段起点"):
+                        self._start_slider.set_value(cur_f)
+                        if int(self._end_slider.get_value()) < cur_f:
+                            self._end_slider.set_value(cur_f)
+                        changed = True
+                    imgui.same_line()
+                    if imgui.small_button("设为片段终点"):
+                        self._end_slider.set_value(cur_f)
+                        if int(self._start_slider.get_value()) > cur_f:
+                            self._start_slider.set_value(cur_f)
+                        changed = True
+                    imgui.same_line()
+                    s_f = int(self._start_slider.get_value())
+                    e_f = int(self._end_slider.get_value())
+                    span_f = abs(e_f - s_f) + 1
+                    span_s = span_f / max(1.0, self._fps)
+                    imgui.text_colored(th.accent, f"处理范围: 帧 {min(s_f, e_f)} ~ {max(s_f, e_f)} ({span_f} 帧 / {span_s:.2f}s)")
+
+                    if self._start_slider.render():
+                        self._read_frame(int(self._start_slider.get_value()))
+                        self._frame_slider.set_value(int(self._start_slider.get_value()))
+                        changed = True
+                    if self._end_slider.render():
+                        changed = True
+
+            if self.enable_box and self._frame_rgb is not None:
+                if imgui.tree_node("精确目标框坐标微调（键盘步进）"):
+                    changed |= self._nx.render()
+                    changed |= self._ny.render()
+                    changed |= self._nw.render()
+                    changed |= self._nh.render()
+                    imgui.tree_pop()
         finally:
             imgui.pop_id()
-        return changed
+        return changed or self._box_changed_frame
 
     def dispose(self) -> None:
         self._canvas.destroy()

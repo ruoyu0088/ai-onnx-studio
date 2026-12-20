@@ -163,7 +163,7 @@ SDK_LLM_DOCS = """## `ui_sdk` 声明式 UI 库使用说明
 - `ImageInput(key, label="", allow_camera=True)` -> 返回 `np.ndarray` (H, W, 3) uint8 **RGB**，未选图时为 `None`
 - `ImageBoxInput(key, label="")` -> 返回 `{"image": rgb_ndarray | None, "box": (x, y, w, h), "norm_box": (nx, ny, nw, nh)}`
 - `ImagePointInput(key, label="")` -> 返回 `{"image": rgb_ndarray | None, "points": [(x, y, label_int), ...]}`（label_int: 1=前景, 0=背景）
-- `VideoFrameInput(key, label="")` -> 返回 `{"frame": rgb_ndarray | None, "frame_idx": int, "fps": float, "path": str, "total_frames": int}`
+- `VideoFrameInput(key, label="", enable_range=True, enable_box=False, allow_image=True)` -> 支持视频文件选帧/选处理片段、也兼容静态图片，返回 `{"frame": rgb_ndarray | None, "is_video": bool, "frame_idx": int, "start_frame": int, "end_frame": int, "fps": float, "path": str, "total_frames": int, "box": (x,y,w,h), "norm_box": (nx,ny,nw,nh)}`
 - `AudioInput(key, label="", sample_rate=16000)` -> 返回 `{"samples": float32_1d | None, "sample_rate": int, "path": str}`（支持选文件与麦克风录音）
 - `TextInput(key, label="", default="", hint="")` -> 返回 `str`
 - `MultilineTextInput(key, label="", default="", hint="", height=100.0)` -> 返回 `str`
@@ -175,7 +175,8 @@ SDK_LLM_DOCS = """## `ui_sdk` 声明式 UI 库使用说明
 - `RawTensorInput(key, label="", shape=[1, 3, 224, 224], dtype="float32")` -> 返回 `np.ndarray`
 
 ### 可用输出组件 (`from ui_sdk import ...`)
-- `ImageOutput(key, label="")` -> 接收 `rgb_ndarray` (H,W,3 uint8) 或 `(原图_rgb, 结果图_rgb)` 元组（自动提供对比视图与保存 PNG）
+- `ImageOutput(key, label="")` -> 接收 `rgb_ndarray` (H,W,3 uint8) 或 `(原图_rgb, 结果图_rgb)` 元组（支持缩放/平移/大图弹窗/对比与保存 PNG）
+- `VideoOutput(key, label="")` -> 接收 `(frames_rgb_list, fps)` 元组或单帧 `rgb_ndarray`，支持视频播放/暂停、键盘逐帧查看、大图弹窗与导出 MP4
 - `DetectionOverlay(key, label="")` -> 接收 `(rgb_ndarray, detections)`，其中 `detections` 为列表，每项为 `{"box": (x1, y1, x2, y2), "label": "face", "score": 0.95, "keypoints": [(kx, ky), ...]}`（`keypoints` 可选）
 - `MaskOverlay(key, label="")` -> 接收 `(rgb_ndarray, mask_2d_float_0_to_1)`，自动支持叠加/透明抠图/热力图/原图切换
 - `TopKBarOutput(key, label="")` -> 接收 `[(label_str, prob_float_0_to_1), ...]`

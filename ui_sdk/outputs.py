@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Any
 
 import cv2
@@ -70,7 +71,7 @@ def _checkerboard_blend(rgba: np.ndarray, tile: int = 12) -> np.ndarray:
 class ImageOutput(OutputWidget):
     """Displays a single image or a (before, after) comparison pair with Save PNG."""
 
-    def __init__(self, key: str, label: str = "图像输出", *, height: float = 300.0) -> None:
+    def __init__(self, key: str, label: str = "图像输出", *, height: float = 420.0) -> None:
         super().__init__(key, label)
         self.height = height
         self._rgba_primary: np.ndarray | None = None
@@ -183,7 +184,7 @@ class DetectionOverlay(OutputWidget):
         (6, 182, 212),
     ]
 
-    def __init__(self, key: str, label: str = "检测可视化", *, height: float = 320.0) -> None:
+    def __init__(self, key: str, label: str = "检测可视化", *, height: float = 420.0) -> None:
         super().__init__(key, label)
         self.height = height
         self._rgba: np.ndarray | None = None
@@ -274,7 +275,7 @@ class DetectionOverlay(OutputWidget):
 class MaskOverlay(OutputWidget):
     """Visualizes segmentation masks, alpha mattes, or depth maps with Overlay / Cutout / Heatmap modes."""
 
-    def __init__(self, key: str, label: str = "遮罩 / 深度图输出", *, height: float = 320.0) -> None:
+    def __init__(self, key: str, label: str = "遮罩 / 深度图输出", *, height: float = 420.0) -> None:
         super().__init__(key, label)
         self.height = height
         self._rgb: np.ndarray | None = None
@@ -662,3 +663,146 @@ class TensorStatsOutput(OutputWidget):
                     dialogs.save_file("导出张量 (.npz)", filters=["NumPy Archive", "*.npz"], callback=self._save_npz)
         self._grid.render(height=180.0)
         imgui.pop_id()
+
+
+class VideoOutput(OutputWidget):
+    """Interactive video segment player with Play/Pause, keyboard-stepped scrubber, zoom/pan, popout, and Export MP4."""
+
+    def __init__(self, key: str, label: str = "视频处理输出", *, height: float = 420.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._frames_rgb: list[np.ndarray] = []
+        self._fps: float = 24.0
+        self._playing: bool = False
+        self._last_tick: float = 0.0
+        self._cur_idx: int = 0
+        self._scrubber = SteppedSlider(f"vout_{key}", "输出帧号 (方向键逐帧查看)", min_val=0, max_val=0, default=0, step=1, is_int=True)
+        self._canvas = InteractiveImageCanvas(
+            f"##vid_out_{key}",
+            title=f"视频结果大图 - {self.label}",
+            placeholder="运行推理后显示处理后的视频片段或图像",
+        )
+
+    @property
+    def is_playing(self) -> bool:
+        return self._playing and len(self._frames_rgb) > 1
+
+    def set_data(self, data: Any) -> None:
+        self._playing = False
+        self._frames_rgb.clear()
+        if data is None:
+            self.clear()
+            return
+        if isinstance(data, tuple) and len(data) == 2 and isinstance(data[0], list):
+            frames, fps = data
+            self._frames_rgb = [np.ascontiguousarray(_to_rgba(f)[:, :, :3], dtype=np.uint8) for f in frames if f is not None]
+            self._fps = max(1.0, float(fps or 24.0))
+        elif isinstance(data, list):
+            self._frames_rgb = [np.ascontiguousarray(_to_rgba(f)[:, :, :3], dtype=np.uint8) for f in data if f is not None]
+            self._fps = 24.0
+        elif isinstance(data, np.ndarray):
+            self._frames_rgb = [np.ascontiguousarray(_to_rgba(data)[:, :, :3], dtype=np.uint8)]
+            self._fps = 24.0
+        else:
+            self.clear()
+            return
+
+        if not self._frames_rgb:
+            self.clear()
+            return
+
+        self._cur_idx = 0
+        self._scrubber.max_val = max(0, len(self._frames_rgb) - 1)
+        self._scrubber.set_value(0)
+        self._show_frame(0)
+        self._canvas.reset_view()
+        self._has_data = True
+
+    def _show_frame(self, idx: int) -> None:
+        if not self._frames_rgb:
+            return
+        idx = max(0, min(len(self._frames_rgb) - 1, idx))
+        self._cur_idx = idx
+        self._scrubber.set_value(idx)
+        self._canvas.set_array(_to_rgba(self._frames_rgb[idx]))
+
+    def clear(self) -> None:
+        super().clear()
+        self._playing = False
+        self._frames_rgb.clear()
+        self._cur_idx = 0
+        self._canvas.clear()
+
+    def _export_mp4(self, path: str) -> None:
+        if not path or not self._frames_rgb:
+            return
+        if not path.lower().endswith(".mp4"):
+            path += ".mp4"
+        h, w = self._frames_rgb[0].shape[:2]
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(path, fourcc, self._fps, (w, h))
+        try:
+            for rgb in self._frames_rgb:
+                if rgb.shape[:2] != (h, w):
+                    rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_LINEAR)
+                writer.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        finally:
+            writer.release()
+
+    def _save_current_png(self, path: str) -> None:
+        if not path or not self._frames_rgb:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        rgba = _to_rgba(self._frames_rgb[self._cur_idx])
+        h, w = rgba.shape[:2]
+        save_rgba_png(path, rgba.tobytes(), w, h)
+
+    def render(self) -> None:
+        imgui.push_id(f"vid_out_{self.key}")
+        try:
+            th = current_theme()
+            if self._playing and len(self._frames_rgb) > 1:
+                now = time.perf_counter()
+                interval = 1.0 / max(1.0, self._fps)
+                if now - self._last_tick >= interval:
+                    self._last_tick = now
+                    nxt = (self._cur_idx + 1) % len(self._frames_rgb)
+                    self._show_frame(nxt)
+
+            imgui.text(self.label)
+            if self._frames_rgb:
+                imgui.same_line()
+                imgui.text_colored(th.text_muted, f"({len(self._frames_rgb)} 帧 @ {self._fps:.1f}fps)")
+                if len(self._frames_rgb) > 1:
+                    imgui.same_line()
+                    with success_button(th):
+                        lbl = "暂停###play_vout" if self._playing else "播放###play_vout"
+                        if imgui.small_button(lbl):
+                            self._playing = not self._playing
+                            self._last_tick = time.perf_counter()
+                    imgui.same_line()
+                    if imgui.small_button("导出 MP4"):
+                        dialogs = current_dialogs()
+                        if dialogs is not None:
+                            dialogs.save_file("导出处理后视频", filters=["MP4 Video", "*.mp4"], callback=self._export_mp4)
+                imgui.same_line()
+                if imgui.small_button("保存当前帧 PNG"):
+                    dialogs = current_dialogs()
+                    if dialogs is not None:
+                        dialogs.save_file("保存当前帧", filters=["PNG", "*.png"], callback=self._save_current_png)
+
+            self._canvas.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+            self._canvas.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
+            self._canvas.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
+
+            if len(self._frames_rgb) > 1:
+                if self._scrubber.render():
+                    self._playing = False
+                    self._show_frame(int(self._scrubber.get_value()))
+        finally:
+            imgui.pop_id()
+
+    def dispose(self) -> None:
+        self._playing = False
+        self._canvas.destroy()

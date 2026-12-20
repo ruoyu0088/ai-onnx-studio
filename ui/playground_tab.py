@@ -86,20 +86,12 @@ class PlaygroundTab:
         )
 
         # AI Custom UI Generator Modal state
+        self._ai_modal_open_req: bool = False
         self._ai_user_req: str = ""
         self._ai_paste_raw: str = ""
         self._ai_status_msg: str = ""
         self._ai_status_is_err: bool = False
         self._ai_editor = CodeEditor("##ai_ui_editor", text="", language="Python", show_toolbar=True)
-        self._ai_modal = ModalDialog(
-            "##ai_codegen_modal",
-            "AI 定制模型专属 UI（复制提示词 → 粘贴回复 → 热加载）",
-            content=self._render_ai_modal_body,
-            size=(920.0, 660.0),
-            confirm_label="保存并热加载",
-            cancel_label="关闭",
-            on_confirm=self._apply_editor_code,
-        )
 
     def load_model(self, entry: ModelEntry, *, force_auto: bool = False) -> None:
         if self.model_ui is not None:
@@ -158,7 +150,7 @@ class PlaygroundTab:
             self._ai_editor.set_text(code, mark_clean=True)
         else:
             self._ai_editor.set_text("", mark_clean=True)
-        self._ai_modal.open()
+        self._ai_modal_open_req = True
 
     def copy_prompt_shortcut(self) -> None:
         if self.entry is None or self.spec is None:
@@ -283,7 +275,35 @@ class PlaygroundTab:
         self._v_split.render(avail.x, max(160.0, avail.y))
 
     def render_modals(self) -> None:
-        self._ai_modal.render()
+        from imgui_kit import center_next_modal
+
+        popup_title = "AI 定制模型专属 UI（复制提示词 → 粘贴回复 → 热加载）###ai_codegen_modal"
+        if self._ai_modal_open_req:
+            imgui.open_popup(popup_title)
+            self._ai_modal_open_req = False
+
+        vp = imgui.get_main_viewport()
+        mw = max(720.0, min(vp.size.x * 0.86, 1020.0))
+        mh = max(560.0, min(vp.size.y * 0.88, 760.0))
+        center_next_modal((mw, mh))
+        imgui.set_next_window_size(ImVec2(mw, mh), imgui.Cond_.always)
+
+        flags = (
+            imgui.WindowFlags_.no_scrollbar
+            | imgui.WindowFlags_.no_scroll_with_mouse
+            | imgui.WindowFlags_.no_saved_settings
+            | imgui.WindowFlags_.no_resize
+        )
+        opened, keep_open = imgui.begin_popup_modal(popup_title, True, flags)
+        if not opened:
+            return
+        if not keep_open or imgui.is_key_pressed(imgui.Key.escape, False):
+            imgui.close_current_popup()
+            imgui.end_popup()
+            return
+
+        self._render_ai_modal_body()
+        imgui.end_popup()
 
     def _render_top_model_toolbar(self) -> None:
         th = current_theme()
@@ -565,21 +585,41 @@ class PlaygroundTab:
 
         imgui.spacing()
         imgui.text("3. 代码预览与微调（点击右下角「保存并热加载」立即生效）：")
-        self._ai_editor.render(width=-1.0, height=max(180.0, imgui.get_content_region_avail().y - 6.0))
+        style = imgui.get_style()
+        footer_h = imgui.get_frame_height() + style.item_spacing.y * 5.0 + 24.0
+        ed_h = max(130.0, imgui.get_content_region_avail().y - footer_h)
+        self._ai_editor.render(width=-1.0, height=ed_h)
 
-    def _apply_editor_code(self) -> None:
+        imgui.spacing()
+        imgui.separator()
+        imgui.spacing()
+        btn_ok_w = 128.0
+        btn_cancel_w = 88.0
+        total_w = btn_ok_w + btn_cancel_w + style.item_spacing.x
+        avail_x = imgui.get_content_region_avail().x
+        if avail_x > total_w:
+            imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + avail_x - total_w)
+        with accent_button(th):
+            if imgui.button("保存并热加载###ai_ok", ImVec2(btn_ok_w, 0.0)):
+                if self._apply_editor_code():
+                    imgui.close_current_popup()
+        imgui.same_line()
+        if imgui.button("关闭###ai_cancel", ImVec2(btn_cancel_w, 0.0)):
+            imgui.close_current_popup()
+
+    def _apply_editor_code(self) -> bool:
         if self.entry is None:
-            return
+            return False
         code = self._ai_editor.text
         res = extract_and_validate_code(code)
         if not res.ok:
             self._ai_status_msg = f"无法保存：{res.error}"
             self._ai_status_is_err = True
             self.app.toast(self._ai_status_msg, "err")
-            return
+            return False
         save_custom_ui(self.entry, res.code)
-        self._ai_modal.close()
         self.load_model(self.entry, force_auto=False)
+        return True
 
     def dispose(self) -> None:
         if self.model_ui is not None:

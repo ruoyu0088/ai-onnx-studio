@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import time
@@ -27,6 +29,37 @@ from imgui_kit import (
 from .base import OutputWidget
 from .image_canvas import InteractiveImageCanvas
 from .inputs import SteppedSlider
+
+
+def _rows_to_csv(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return ""
+    fieldnames: list[str] = []
+    for r in rows:
+        if isinstance(r, dict):
+            for k in r.keys():
+                ks = str(k)
+                if ks not in fieldnames:
+                    fieldnames.append(ks)
+    if not fieldnames:
+        return ""
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    for r in rows:
+        if isinstance(r, dict):
+            writer.writerow({str(k): v for k, v in r.items()})
+    return buf.getvalue()
+
+
+def _save_rows_csv(path: str, rows: list[dict[str, Any]]) -> None:
+    if not path or not rows:
+        return
+    if not path.lower().endswith(".csv"):
+        path += ".csv"
+    text = _rows_to_csv(rows)
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        f.write(text)
 
 
 def _to_rgba(img: np.ndarray) -> np.ndarray:
@@ -482,6 +515,18 @@ class SubtitleOutput(OutputWidget):
             imgui.same_line()
             if imgui.small_button("复制全文"):
                 copy_text("\n".join(r["文本"] for r in self._rows))
+            imgui.same_line()
+            if imgui.small_button("复制 CSV"):
+                copy_text(_rows_to_csv(self._rows))
+            imgui.same_line()
+            if imgui.small_button("保存 CSV"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file(
+                        "保存字幕表格为 CSV",
+                        filters=["CSV", "*.csv"],
+                        callback=lambda p: _save_rows_csv(p, self._rows),
+                    )
         self._grid.render(height=self.height)
         imgui.pop_id()
 
@@ -539,20 +584,36 @@ class TableOutput(OutputWidget):
     def __init__(self, key: str, label: str = "表格输出", *, height: float = 190.0) -> None:
         super().__init__(key, label)
         self.height = height
+        self._rows: list[dict[str, Any]] = []
         self._grid = DataGrid(f"##tbl_out_{key}", [], empty_text="暂无表格数据")
 
     def set_data(self, data: Any) -> None:
         rows = list(data or [])
+        self._rows = [r for r in rows if isinstance(r, dict)]
         self._grid.set_data(rows)
         self._has_data = bool(rows)
 
     def clear(self) -> None:
         super().clear()
+        self._rows.clear()
         self._grid.set_data([])
 
     def render(self) -> None:
         imgui.push_id(f"tbl_out_{self.key}")
         imgui.text(self.label)
+        if self._rows:
+            imgui.same_line()
+            if imgui.small_button("复制 CSV"):
+                copy_text(_rows_to_csv(self._rows))
+            imgui.same_line()
+            if imgui.small_button("保存 CSV"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file(
+                        "保存表格为 CSV",
+                        filters=["CSV", "*.csv"],
+                        callback=lambda p: _save_rows_csv(p, self._rows),
+                    )
         self._grid.render(height=self.height)
         imgui.pop_id()
 
@@ -657,6 +718,18 @@ class TensorStatsOutput(OutputWidget):
         imgui.push_id(f"tstat_{self.key}")
         imgui.text(self.label)
         if self._tensors:
+            imgui.same_line()
+            if imgui.small_button("复制 CSV"):
+                copy_text(_rows_to_csv(self._rows))
+            imgui.same_line()
+            if imgui.small_button("保存 CSV"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file(
+                        "保存张量统计为 CSV",
+                        filters=["CSV", "*.csv"],
+                        callback=lambda p: _save_rows_csv(p, self._rows),
+                    )
             imgui.same_line()
             if imgui.small_button("导出 .npz"):
                 dialogs = current_dialogs()

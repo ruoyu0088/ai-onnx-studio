@@ -77,9 +77,9 @@ class AIOnnxStudioApp(DesktopApp):
 
         self.toolbar = Toolbar([
             StatusBadge(
-                lambda: self.playground.entry.name if self.playground.entry else "未加载模型",
+                self._short_model_badge,
                 tone=lambda: "ok" if self.playground.entry else "muted",
-                tooltip="当前游乐场已加载的模型",
+                tooltip=lambda: self.playground.entry.name if self.playground.entry else "当前游乐场已加载的模型",
             ),
             ToolbarCombo(
                 "##prov_cmb",
@@ -153,6 +153,12 @@ class AIOnnxStudioApp(DesktopApp):
                 CommandItem("log", "显示/隐藏底部日志面板", self.vsplit.toggle_collapsed, category="视图"),
             ],
         )
+
+    def _short_model_badge(self) -> str:
+        if self.playground.entry is None:
+            return "未加载模型"
+        name = self.playground.entry.name
+        return (name[:12] + "…") if len(name) > 13 else name
 
     def _find_provider_idx(self, mode: str) -> int:
         for i, (k, _lbl) in enumerate(self._provider_choices):

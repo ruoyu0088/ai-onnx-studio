@@ -345,14 +345,15 @@ class F5TTSOnnxUI(ModelUI):
         wav24 = _resample_1d(np.asarray(prompt_samples, dtype=np.float32), prompt_sr, _MODEL_SR)
         # Trim leading/trailing silence so speaking-rate estimation matches real speech
         wav24 = _trim_silence(wav24, _MODEL_SR)
-        # Keep reference audio <= 12s for optimal F5-TTS duration estimation
-        if len(wav24) > 12 * _MODEL_SR:
-            wav24 = wav24[: 12 * _MODEL_SR]
-
         if not prompt_text:
+            # Only cap reference audio to 12s when auto-transcribing, so audio and text ALWAYS match 1:1
+            if len(wav24) > 12 * _MODEL_SR:
+                wav24 = wav24[: 12 * _MODEL_SR]
             ctx.report_progress(0.06, "正在自动识别参考人声文本...")
             prompt_text, prompt_src = self._auto_transcribe_prompt(ctx, wav24, _MODEL_SR)
             ctx.check_cancelled()
+        elif len(wav24) > 30 * _MODEL_SR:
+            raise ValueError("手动输入参考文本时，参考人声超过 30 秒可能导致显存不足；请在波形上拖选 5~12 秒片段（或清空参考文本自动识别）")
 
         ctx.report_progress(0.12, "正在加载 F5-TTS ONNX 会话...")
         ort.set_seed(seed)

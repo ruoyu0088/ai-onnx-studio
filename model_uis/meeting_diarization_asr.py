@@ -15,7 +15,7 @@ from ui_sdk import (
     Select,
     SteppedSlider,
     TableOutput,
-    TextOutput,
+    TranscriptOutput,
 )
 
 
@@ -97,8 +97,7 @@ class MeetingDiarizationASRUI(ModelUI):
 
     def build_outputs(self):
         return [
-            TextOutput("transcript", label="多人会议纪要（带说话人标签与时间戳）", height=230.0),
-            TableOutput("segments", label="发言分段明细表", height=240.0),
+            TranscriptOutput("transcript", label="多人会议对话纪要（自动换行 · 点击任意一段播放对应语音）", height=480.0),
             TableOutput("stats", label="参会人发言时长统计", height=130.0),
         ]
 
@@ -288,7 +287,7 @@ class MeetingDiarizationASRUI(ModelUI):
         raw_segs = list(sd.process(work_samples).sort_by_start_time())
 
         if not raw_segs:
-            return {"transcript": "(未检测到有效人声片段)", "segments": [], "stats": []}
+            return {"transcript": {"segments": [], "samples": work_samples, "sample_rate": sr}, "stats": []}
 
         # Merge short pauses from the same speaker
         merged: list[dict] = []
@@ -300,8 +299,7 @@ class MeetingDiarizationASRUI(ModelUI):
                 merged.append({"speaker": spk, "start": s_t, "end": e_t})
 
         # 4. Run ASR on each segment with context padding + silence buffer
-        lines: list[str] = []
-        rows: list[dict] = []
+        transcript_segs: list[dict] = []
         spk_dur: dict[int, float] = defaultdict(float)
         spk_cnt: dict[int, int] = defaultdict(int)
         total_len = len(work_samples)
@@ -335,13 +333,13 @@ class MeetingDiarizationASRUI(ModelUI):
             disp_s = sel_offset + s_t
             disp_e = sel_offset + e_t
             lbl = _speaker_label(spk)
-            lines.append(f"[{_fmt_time(disp_s)} - {_fmt_time(disp_e)}] {lbl}: {text}")
-            rows.append({
-                "说话人": lbl,
-                "开始": _fmt_time(disp_s),
-                "结束": _fmt_time(disp_e),
-                "时长": f"{dur:.2f}s",
-                "识别内容": text,
+            transcript_segs.append({
+                "speaker": lbl,
+                "start": disp_s,
+                "end": disp_e,
+                "rel_start": max(0.0, s_t - 0.08),
+                "rel_end": min(total_len / float(max(1, sr)), e_t + 0.08),
+                "text": text,
             })
 
         total_talk = sum(spk_dur.values()) or 1e-6
@@ -356,7 +354,10 @@ class MeetingDiarizationASRUI(ModelUI):
         ]
 
         return {
-            "transcript": "\n".join(lines),
-            "segments": rows,
+            "transcript": {
+                "segments": transcript_segs,
+                "samples": work_samples,
+                "sample_rate": sr,
+            },
             "stats": stat_rows,
         }

@@ -17,6 +17,7 @@ from imgui_kit import (
     current_dialogs,
     current_fonts,
     current_theme,
+    danger_button,
     save_rgba_png,
     success_button,
     u32,
@@ -806,3 +807,174 @@ class VideoOutput(OutputWidget):
     def dispose(self) -> None:
         self._playing = False
         self._canvas.destroy()
+
+
+class TranscriptOutput(OutputWidget):
+    """Word-wrapped dialogue transcript with click-to-play audio for each utterance."""
+
+    def __init__(self, key: str, label: str = "对话纪要（点击任意一段播放对应语音）", *, height: float = 460.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._segments: list[dict[str, Any]] = []
+        self._samples: np.ndarray | None = None
+        self._sr: int = 16000
+        self._playing_idx: int = -1
+        self._play_wall_start: float = 0.0
+        self._play_dur_s: float = 0.0
+
+    @property
+    def is_playing(self) -> bool:
+        if self._playing_idx >= 0:
+            if (time.perf_counter() - self._play_wall_start) >= self._play_dur_s:
+                self._playing_idx = -1
+        return self._playing_idx >= 0
+
+    def set_data(self, data: Any) -> None:
+        self._stop_play()
+        self._segments.clear()
+        self._samples = None
+        if data is None:
+            self.clear()
+            return
+        if isinstance(data, dict):
+            self._segments = list(data.get("segments") or [])
+            s = data.get("samples")
+            if s is not None:
+                self._samples = np.asarray(s, dtype=np.float32).ravel()
+            self._sr = int(data.get("sample_rate", 16000) or 16000)
+        elif isinstance(data, list):
+            self._segments = list(data)
+        self._has_data = bool(self._segments)
+
+    def clear(self) -> None:
+        super().clear()
+        self._stop_play()
+        self._segments.clear()
+        self._samples = None
+
+    def _stop_play(self) -> None:
+        if self._playing_idx >= 0:
+            self._playing_idx = -1
+            try:
+                import sounddevice as sd
+                sd.stop()
+            except Exception:
+                pass
+
+    def _play_segment(self, idx: int) -> None:
+        if self._samples is None or len(self._samples) == 0 or not (0 <= idx < len(self._segments)):
+            return
+        if self._playing_idx == idx:
+            self._stop_play()
+            return
+        seg = self._segments[idx]
+        rs = float(seg.get("rel_start", seg.get("start", 0.0)))
+        re = float(seg.get("rel_end", seg.get("end", rs)))
+        i0 = max(0, min(len(self._samples), int(round(rs * self._sr))))
+        i1 = max(i0, min(len(self._samples), int(round(re * self._sr))))
+        chunk = self._samples[i0:i1]
+        if len(chunk) == 0:
+            return
+        try:
+            import sounddevice as sd
+            sd.stop()
+            sd.play(chunk, self._sr)
+            self._playing_idx = idx
+            self._play_wall_start = time.perf_counter()
+            self._play_dur_s = len(chunk) / float(max(1, self._sr))
+        except Exception:
+            self._playing_idx = -1
+
+    def _fmt_time(self, sec: float) -> str:
+        sec = max(0.0, float(sec))
+        m = int(sec // 60)
+        s = sec - m * 60
+        return f"{m:02d}:{s:05.2f}"
+
+    def _speaker_color(self, speaker: str, th: Any) -> Any:
+        palette = [th.accent, th.green, th.amber, th.purple, th.cyan, th.teal]
+        # Deterministic color per speaker name
+        h = sum(ord(c) for c in speaker)
+        return palette[h % len(palette)]
+
+    def render(self) -> None:
+        imgui.push_id(f"tr_out_{self.key}")
+        try:
+            th = current_theme()
+            playing = self.is_playing
+
+            imgui.text(self.label)
+            if self._segments:
+                imgui.same_line()
+                imgui.text_colored(th.text_muted, f"({len(self._segments)} 段)")
+                imgui.same_line()
+                if imgui.small_button("复制全部对话"):
+                    lines = []
+                    for seg in self._segments:
+                        spk = str(seg.get("speaker", ""))
+                        s_t = float(seg.get("start", 0.0))
+                        e_t = float(seg.get("end", 0.0))
+                        txt = str(seg.get("text", ""))
+                        prefix = f"[{self._fmt_time(s_t)} - {self._fmt_time(e_t)}] "
+                        lines.append(f"{prefix}{spk}: {txt}" if spk else f"{prefix}{txt}")
+                    copy_text("\n".join(lines))
+                if playing:
+                    imgui.same_line()
+                    with danger_button(th):
+                        if imgui.small_button("停止播放###tr_stop"):
+                            self._stop_play()
+
+            if imgui.begin_child("##tr_scroll", imgui.ImVec2(0.0, self.height), imgui.ChildFlags_.borders):
+                if not self._segments:
+                    imgui.text_colored(th.text_muted, "运行推理后在此显示自动换行的对话内容，点击任意一段即可播放对应语音")
+                else:
+                    can_play = self._samples is not None and len(self._samples) > 0
+                    dl = imgui.get_window_draw_list()
+                    avail_w = max(120.0, imgui.get_content_region_avail().x)
+
+                    for idx, seg in enumerate(self._segments):
+                        spk = str(seg.get("speaker", f"段落 #{idx + 1}"))
+                        s_t = float(seg.get("start", 0.0))
+                        e_t = float(seg.get("end", 0.0))
+                        dur = max(0.0, e_t - s_t)
+                        txt = str(seg.get("text", ""))
+                        is_cur = (self._playing_idx == idx)
+                        col = self._speaker_color(spk, th)
+
+                        imgui.push_id(idx)
+                        row_p0 = imgui.get_cursor_screen_pos()
+                        bg_col = with_alpha(col, 0.16) if is_cur else with_alpha(th.surface_alt, 0.72)
+                        border_col = col if is_cur else with_alpha(th.border, 0.8)
+
+                        # Use auto-resizing child card so wrapped text measures cleanly and whole card is clickable
+                        imgui.push_style_color(imgui.Col_.child_bg, bg_col)
+                        imgui.push_style_color(imgui.Col_.border, border_col)
+                        cflags = imgui.ChildFlags_.borders | imgui.ChildFlags_.auto_resize_y
+                        wflags = imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse
+                        if imgui.begin_child(f"##seg_{idx}", imgui.ImVec2(avail_w, 0.0), cflags, wflags):
+                            # Header: Speaker + Time + Play indicator
+                            play_icon = "[播放中] " if is_cur else ("▶ " if can_play else "")
+                            imgui.text_colored(col, f"{play_icon}{spk}")
+                            imgui.same_line()
+                            imgui.text_colored(th.text_muted, f"[{self._fmt_time(s_t)} - {self._fmt_time(e_t)}] ({dur:.1f}s)")
+                            if can_play:
+                                imgui.same_line()
+                                imgui.text_colored(th.text_muted, "· 点击播放" if not is_cur else "· 点击停止")
+
+                            # Wrapped dialogue text (full width auto-wrap!)
+                            imgui.push_text_wrap_pos(0.0)
+                            imgui.text_unformatted(txt)
+                            imgui.pop_text_wrap_pos()
+
+                            if can_play and imgui.is_window_hovered() and imgui.is_mouse_clicked(imgui.MouseButton_.left):
+                                self._play_segment(idx)
+                        imgui.end_child()
+                        imgui.pop_style_color(2)
+                        imgui.spacing()
+                        imgui.pop_id()
+            imgui.end_child()
+        finally:
+            imgui.pop_id()
+
+    def dispose(self) -> None:
+        self._stop_play()

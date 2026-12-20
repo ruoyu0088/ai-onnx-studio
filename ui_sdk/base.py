@@ -196,6 +196,7 @@ SDK_LLM_DOCS = """## `ui_sdk` 声明式 UI 库使用说明
 - `MaskOverlay(key, label="")` -> 接收 `(rgb_ndarray, mask_2d_float_0_to_1)`，自动支持叠加/透明抠图/热力图/原图切换
 - `TopKBarOutput(key, label="")` -> 接收 `[(label_str, prob_float_0_to_1), ...]`
 - `TextOutput(key, label="")` -> 接收 `str`
+- `TranscriptOutput(key, label="")` -> 自动换行的多人对话/语音识别纪要，支持点击任意一段自动播放对应音频；接收 `{"segments": [{"speaker": str, "start": float, "end": float, "rel_start": float, "rel_end": float, "text": str}, ...], "samples": float32_1d, "sample_rate": int}`
 - `SubtitleOutput(key, label="")` -> 接收 `[{"start": float_sec, "end": float_sec, "text": str}, ...]`
 - `AudioOutput(key, label="")` -> 接收 `(samples_float32_1d, sample_rate_int)`
 - `TableOutput(key, label="")` -> 接收 `list[dict]`

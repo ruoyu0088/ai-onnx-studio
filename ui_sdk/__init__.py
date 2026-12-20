@@ -29,6 +29,7 @@ from .outputs import (
     TensorStatsOutput,
     TextOutput,
     TopKBarOutput,
+    TranscriptOutput,
     VideoOutput,
 )
 from .auto_ui import AutoModelUI
@@ -67,5 +68,6 @@ __all__ = [
     "TableOutput",
     "JsonOutput",
     "TensorStatsOutput",
+    "TranscriptOutput",
     "VideoOutput",
 ]

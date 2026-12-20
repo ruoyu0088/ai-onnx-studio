@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 import numpy as np
 
@@ -74,13 +75,14 @@ class WhisperTurboASRUI(ModelUI):
             )
             ctx.set_cache(ck, rec)
 
-        sil = np.zeros(int(0.15 * sr), dtype=np.float32)
-        chunk = np.concatenate([sil, samples.astype(np.float32), sil])
+        chunk = samples.astype(np.float32)
         stream = rec.create_stream()
         if hasattr(stream, "set_option"):
-            stream.set_option("max_tokens_per_second", "24")
-            stream.set_option("max_context_tokens", "448")
+            stream.set_option("max_tokens_per_second", "10")
+            stream.set_option("max_context_tokens", "224")
         stream.accept_waveform(sr, chunk)
         rec.decode_stream(stream)
         text = (stream.result.text or "").strip()
+        text = re.sub(r"(.{2,40}?)\1{2,}", r"\1", text)
+        text = re.sub(r"(.{3,30}?)\1+$", r"\1", text).strip()
         return {"text": text or "(未识别到有效语音)"}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections import defaultdict
 
 import numpy as np
@@ -17,6 +18,17 @@ from ui_sdk import (
     TableOutput,
     TranscriptOutput,
 )
+
+
+def _strip_repetition_loop(text: str) -> str:
+    """Remove Whisper greedy-decoding hallucination loops (e.g. a phrase repeated 3+ times)."""
+    if not text:
+        return text
+    # Collapse any substring of length 2..40 repeated 3 or more consecutive times
+    cleaned = re.sub(r"(.{2,40}?)\1{2,}", r"\1", text)
+    # Also trim trailing broken repetition fragments at the very end
+    cleaned = re.sub(r"(.{3,30}?)\1+$", r"\1", cleaned)
+    return cleaned.strip()
 
 
 def _fmt_time(sec: float) -> str:
@@ -261,6 +273,7 @@ class MeetingDiarizationASRUI(ModelUI):
 
         # 2. Resolve ASR recognizer
         rec = None
+        is_whisper = False
         if "仅做说话人分离" not in backend_str:
             wt = ctx.get_model(str(inputs["whisper_turbo_model"]))
             ws = ctx.get_model(str(inputs["whisper_small_model"]))
@@ -271,10 +284,12 @@ class MeetingDiarizationASRUI(ModelUI):
                 if wt is None or not wt.exists:
                     raise FileNotFoundError("未找到 Whisper-Turbo 模型，请先前往「模型探索 (HF)」一键下载「Whisper-Large-v3-Turbo」")
                 rec = self._get_whisper(ctx, wt.model_path, lang_code, threads)
+                is_whisper = True
             elif "Whisper-Small" in backend_str:
                 if ws is None or not ws.exists:
                     raise FileNotFoundError("未找到 Whisper-Small 模型，请先前往「模型探索 (HF)」一键下载「Whisper-Small」")
                 rec = self._get_whisper(ctx, ws.model_path, lang_code, threads)
+                is_whisper = True
             elif "SenseVoice-Small" in backend_str:
                 if sv is None or not sv.exists:
                     raise FileNotFoundError("未找到 SenseVoice-Small 模型，请先前往「模型探索 (HF)」一键下载")
@@ -290,8 +305,10 @@ class MeetingDiarizationASRUI(ModelUI):
                 if lang_code == "ja":
                     if wt is not None and wt.exists:
                         rec = self._get_whisper(ctx, wt.model_path, "ja", threads)
+                        is_whisper = True
                     elif ws is not None and ws.exists:
                         rec = self._get_whisper(ctx, ws.model_path, "ja", threads)
+                        is_whisper = True
                     elif sv is not None and sv.exists:
                         rec = self._get_sensevoice(ctx, sv.model_path, "ja", threads)
                     else:
@@ -299,10 +316,12 @@ class MeetingDiarizationASRUI(ModelUI):
                 else:
                     if wt is not None and wt.exists:
                         rec = self._get_whisper(ctx, wt.model_path, "zh", threads)
+                        is_whisper = True
                     elif sv is not None and sv.exists:
                         rec = self._get_sensevoice(ctx, sv.model_path, "zh", threads)
                     elif ws is not None and ws.exists:
                         rec = self._get_whisper(ctx, ws.model_path, "zh", threads)
+                        is_whisper = True
                     elif pf is not None and pf.exists:
                         rec = self._get_paraformer(ctx, pf.model_path, threads)
                     else:
@@ -392,15 +411,17 @@ class MeetingDiarizationASRUI(ModelUI):
                         cpk = float(np.max(np.abs(chunk)))
                         if 1e-4 < cpk < 0.65:
                             chunk = chunk * (0.85 / cpk)
-                    padded = np.concatenate([sil_pad, chunk, sil_pad])
+                    padded = chunk if is_whisper else np.concatenate([sil_pad, chunk, sil_pad])
                     st = rec.create_stream()
-                    if hasattr(st, "set_option"):
-                        # Japanese/Chinese UTF-8 BPE needs ~15-24 tokens/sec (sherpa-onnx default 6 truncates Japanese!)
-                        st.set_option("max_tokens_per_second", "24")
-                        st.set_option("max_context_tokens", "448")
+                    if is_whisper and hasattr(st, "set_option"):
+                        st.set_option("max_tokens_per_second", "10")
+                        st.set_option("max_context_tokens", "224")
                     st.accept_waveform(sr, padded)
                     rec.decode_stream(st)
-                    text = (st.result.text or "").strip() or "(无有效语音)"
+                    raw_txt = (st.result.text or "").strip()
+                    if is_whisper:
+                        raw_txt = _strip_repetition_loop(raw_txt)
+                    text = raw_txt or "(无有效语音)"
                 else:
                     text = "(片段过短)"
 

@@ -16,5 +16,6 @@ scratch/
 *.bin
 *.safetensors
 *.ini
+*.bak
 .DS_Store
 Thumbs.db

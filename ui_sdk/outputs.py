@@ -161,8 +161,7 @@ class ImageOutput(OutputWidget):
             return
         if not path.lower().endswith(".png"):
             path += ".png"
-        h, w = self._rgba_primary.shape[:2]
-        save_rgba_png(path, self._rgba_primary.tobytes(), w, h)
+        save_rgba_png(path, self._rgba_primary)
 
     def render(self) -> None:
         imgui.push_id(f"img_out_{self.key}")
@@ -283,8 +282,7 @@ class DetectionOverlay(OutputWidget):
             return
         if not path.lower().endswith(".png"):
             path += ".png"
-        h, w = self._rgba.shape[:2]
-        save_rgba_png(path, self._rgba.tobytes(), w, h)
+        save_rgba_png(path, self._rgba)
 
     def render(self) -> None:
         imgui.push_id(f"det_out_{self.key}")
@@ -387,8 +385,7 @@ class MaskOverlay(OutputWidget):
             return
         if not path.lower().endswith(".png"):
             path += ".png"
-        h, w = self._cutout_rgba.shape[:2]
-        save_rgba_png(path, self._cutout_rgba.tobytes(), w, h)
+        save_rgba_png(path, self._cutout_rgba)
 
     def render(self) -> None:
         imgui.push_id(f"mask_out_{self.key}")
@@ -829,8 +826,7 @@ class VideoOutput(OutputWidget):
         if not path.lower().endswith(".png"):
             path += ".png"
         rgba = _to_rgba(self._frames_rgb[self._cur_idx])
-        h, w = rgba.shape[:2]
-        save_rgba_png(path, rgba.tobytes(), w, h)
+        save_rgba_png(path, rgba)
 
     def render(self) -> None:
         imgui.push_id(f"vid_out_{self.key}")

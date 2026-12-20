@@ -188,7 +188,7 @@ class PlaygroundTab:
         if self.model_ui is None:
             return False
         for w in self.model_ui.inputs:
-            if getattr(w, "is_recording", False):
+            if getattr(w, "is_recording", False) or getattr(w, "is_playing", False):
                 return True
         for w in self.model_ui.outputs:
             if getattr(w, "is_playing", False):

@@ -29,6 +29,7 @@ from core import (
     HFRepoFile,
     HuggingFaceHub,
     get_config,
+    get_registry,
     save_config,
 )
 
@@ -220,14 +221,40 @@ class HubTab:
             if tag_filter is None or bool(set(cm.tags) & tag_filter)
         ]
 
+        reg = get_registry()
+        active_dl_keys = {
+            t.model_key for t in self.hub.list_tasks()
+            if t.status in ("pending", "downloading")
+        }
+
         if imgui.begin_child("##curated_scroll", imgui.ImVec2(0.0, 0.0), imgui.ChildFlags_.none):
             for cm in filtered:
-                with Card(f"##cur_{cm.key}", f"{cm.name}  ({cm.size_hint})"):
+                entry = reg.get(cm.key)
+                is_downloaded = bool(entry is not None and entry.exists)
+                is_downloading = cm.key in active_dl_keys
+
+                def _make_badge(dl_ok: bool, dl_busy: bool):
+                    def _draw():
+                        if dl_busy:
+                            StatusBadge("下载中...", tone="info").render()
+                        elif dl_ok:
+                            StatusBadge("已下载", tone="ok").render()
+                    return _draw
+
+                with Card(
+                    f"##cur_{cm.key}",
+                    f"{cm.name}  ({cm.size_hint})",
+                    header_extra=_make_badge(is_downloaded, is_downloading),
+                ):
                     imgui.text_colored(th.text_muted, f"仓库: {cm.repo_id}  |  任务: {cm.task}")
                     imgui.text_wrapped(cm.description)
                     imgui.spacing()
-                    with accent_button(th):
-                        if imgui.button(f"一键下载##dl_{cm.key}"):
+                    if is_downloaded and entry is not None:
+                        with teal_button(th):
+                            if imgui.button(f"立即加载到游乐场##open_{cm.key}"):
+                                self.app.open_model_in_playground(entry)
+                        imgui.same_line()
+                        if imgui.button(f"重新下载##redl_{cm.key}"):
                             self.hub.start_download(
                                 cm.repo_id,
                                 cm.files,
@@ -239,7 +266,25 @@ class HubTab:
                                 on_done=self._on_download_done,
                             )
                             self._sub_tabs.select("downloads")
-                            self.app.toast(f"开始下载「{cm.name}」", "info")
+                            self.app.toast(f"开始重新下载「{cm.name}」", "info")
+                    else:
+                        with accent_button(th):
+                            imgui.begin_disabled(is_downloading)
+                            lbl = f"下载中...##dl_{cm.key}" if is_downloading else f"一键下载##dl_{cm.key}"
+                            if imgui.button(lbl):
+                                self.hub.start_download(
+                                    cm.repo_id,
+                                    cm.files,
+                                    primary_file=cm.primary_file,
+                                    model_key=cm.key,
+                                    model_name=cm.name,
+                                    task_tag=cm.task,
+                                    description=cm.description,
+                                    on_done=self._on_download_done,
+                                )
+                                self._sub_tabs.select("downloads")
+                                self.app.toast(f"开始下载「{cm.name}」", "info")
+                            imgui.end_disabled()
                     imgui.same_line()
                     if imgui.button(f"查看仓库文件##ins_{cm.key}"):
                         self._sub_tabs.select("search")

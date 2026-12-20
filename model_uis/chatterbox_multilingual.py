@@ -234,6 +234,8 @@ class ChatterboxMultilingualUI(ModelUI):
         return d, (onnx_sub if os.path.isdir(onnx_sub) else d)
 
     def _get_bundle(self, ctx, use_gpu: bool):
+        from core.runtime import ensure_cuda_dlls_preloaded
+        ensure_cuda_dlls_preloaded()
         import onnxruntime as ort
         from tokenizers import Tokenizer
 

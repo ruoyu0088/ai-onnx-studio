@@ -154,6 +154,8 @@ class F5TTSOnnxUI(ModelUI):
         ]
 
     def _get_sessions(self, ctx, use_gpu: bool):
+        from core.runtime import ensure_cuda_dlls_preloaded
+        ensure_cuda_dlls_preloaded()
         import onnxruntime as ort
 
         model_dir = ctx.model_dir

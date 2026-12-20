@@ -15,6 +15,48 @@ import numpy as np
 from .config import get_config
 from .introspect import ModelSpec, TensorSpec, inspect_onnx_model
 
+_CUDA_DLLS_PRELOADED = False
+_DLL_DIR_HANDLES: list[Any] = []
+
+
+def ensure_cuda_dlls_preloaded() -> None:
+    """Register NVIDIA CUDA/cuDNN wheel DLL directories and call ort.preload_dlls() once."""
+    global _CUDA_DLLS_PRELOADED
+    if _CUDA_DLLS_PRELOADED:
+        return
+    _CUDA_DLLS_PRELOADED = True
+    try:
+        import site
+        import onnxruntime as ort
+
+        extra_dirs: list[str] = []
+        for sp in site.getsitepackages():
+            nv_root = os.path.join(sp, "nvidia")
+            if not os.path.isdir(nv_root):
+                continue
+            for sub in os.listdir(nv_root):
+                for rel in (("bin", "x86_64"), ("bin",)):
+                    cand = os.path.join(nv_root, sub, *rel)
+                    if os.path.isdir(cand) and cand not in extra_dirs:
+                        extra_dirs.append(cand)
+
+        if extra_dirs:
+            cur_path = os.environ.get("PATH", "")
+            to_prepend = [d for d in extra_dirs if d.lower() not in cur_path.lower()]
+            if to_prepend:
+                os.environ["PATH"] = os.pathsep.join(to_prepend) + os.pathsep + cur_path
+            if hasattr(os, "add_dll_directory"):
+                for d in extra_dirs:
+                    try:
+                        _DLL_DIR_HANDLES.append(os.add_dll_directory(d))
+                    except OSError:
+                        pass
+
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls(cuda=True, cudnn=True, msvc=True)
+    except Exception:
+        pass
+
 
 @dataclass
 class BenchmarkResult:
@@ -120,6 +162,7 @@ class RuntimeManager:
 
     def _detect_providers(self) -> None:
         try:
+            ensure_cuda_dlls_preloaded()
             import onnxruntime as ort
             self._ort_available = True
             self._available_providers = list(ort.get_available_providers())

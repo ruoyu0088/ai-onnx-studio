@@ -142,7 +142,7 @@ class ZipVoiceZeroShotUI(ModelUI):
 
     def build_outputs(self):
         return [
-            AudioOutput("audio", label="克隆语音输出（播放 / 停止 / 波形预览 / 保存 WAV）"),
+            AudioOutput("audio", label="克隆语音输出（可缩放选区播放 · 保存 WAV / MP3）"),
             JsonOutput("info", label="声音克隆合成信息", height=130.0),
         ]
 

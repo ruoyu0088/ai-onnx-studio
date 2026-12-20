@@ -6,7 +6,10 @@ import csv
 import io
 import json
 import os
+import subprocess
+import threading
 import time
+import wave
 from typing import Any
 
 import cv2
@@ -529,65 +532,216 @@ class SubtitleOutput(OutputWidget):
 
 
 class AudioOutput(OutputWidget):
-    """Audio waveform preview + Play/Stop button via sounddevice."""
+    """Interactive zoomable audio waveform output matching AudioInput, with region playback and WAV/MP3 export."""
 
     def __init__(self, key: str, label: str = "音频输出") -> None:
         super().__init__(key, label)
         self._samples: np.ndarray | None = None
         self._sr: int = 16000
+        self._status: str = ""
+
+        # Playback state
+        self._playing: bool = False
+        self._play_wall_start: float = 0.0
+        self._play_from_s: float = 0.0
+        self._play_to_s: float = 0.0
+
+        # Waveform zoom/pan & selection state
+        self._view_start: float = 0.0
+        self._view_span: float = 1.0
+        self._panning: bool = False
+        self._pan_mouse_x: float = 0.0
+        self._pan_start_view: float = 0.0
+        self._selecting: bool = False
+        self._sel_anchor_s: float = 0.0
+        self._sel_start_s: float | None = None
+        self._sel_end_s: float | None = None
+        self._sel_s_slider = SteppedSlider(f"{key}_osel_s", "选区起点 (秒)", min_val=0.0, max_val=10.0, default=0.0, step=0.1, fmt="%.2f")
+        self._sel_e_slider = SteppedSlider(f"{key}_osel_e", "选区终点 (秒)", min_val=0.0, max_val=10.0, default=10.0, step=0.1, fmt="%.2f")
+
+    @property
+    def _duration_s(self) -> float:
+        if self._samples is None or len(self._samples) == 0:
+            return 0.0
+        return len(self._samples) / float(max(1, self._sr))
+
+    @property
+    def has_selection(self) -> bool:
+        return (
+            self._sel_start_s is not None
+            and self._sel_end_s is not None
+            and (self._sel_end_s - self._sel_start_s) >= 0.05
+        )
+
+    @property
+    def is_playing(self) -> bool:
+        if not self._playing:
+            return False
+        elapsed = time.perf_counter() - self._play_wall_start
+        if elapsed >= max(0.05, self._play_to_s - self._play_from_s):
+            self._playing = False
+            return False
+        return True
+
+    def _reset_view_and_selection(self) -> None:
+        self._stop_playback()
+        self._view_start = 0.0
+        self._view_span = 1.0
+        self._sel_start_s = None
+        self._sel_end_s = None
+        dur = max(0.1, self._duration_s)
+        self._sel_s_slider.max_val = dur
+        self._sel_e_slider.max_val = dur
+        self._sel_s_slider.set_value(0.0)
+        self._sel_e_slider.set_value(dur)
 
     def set_data(self, data: Any) -> None:
         if isinstance(data, tuple) and len(data) == 2:
             self._samples = np.asarray(data[0], dtype=np.float32).ravel()
-            self._sr = int(data[1])
+            self._sr = max(8000, int(data[1]))
             self._has_data = len(self._samples) > 0
+            self._reset_view_and_selection()
+            self._status = f"{self._duration_s:.2f}s @ {self._sr}Hz" if self._has_data else ""
         else:
             self.clear()
 
     def clear(self) -> None:
         super().clear()
+        self._stop_playback()
         self._samples = None
+        self._status = ""
+
+    def dispose(self) -> None:
+        self._stop_playback()
+
+    def _active_slice(self) -> tuple[np.ndarray | None, float, float]:
+        if self._samples is None or len(self._samples) == 0:
+            return None, 0.0, 0.0
+        dur = self._duration_s
+        if self.has_selection:
+            s_s = max(0.0, min(dur, float(self._sel_start_s)))  # type: ignore[arg-type]
+            e_s = max(s_s, min(dur, float(self._sel_end_s)))    # type: ignore[arg-type]
+            i0 = max(0, min(len(self._samples), int(round(s_s * self._sr))))
+            i1 = max(i0, min(len(self._samples), int(round(e_s * self._sr))))
+            return self._samples[i0:i1], s_s, e_s
+        return self._samples, 0.0, dur
+
+    def _play_audio(self) -> None:
+        sl, s_s, e_s = self._active_slice()
+        if sl is None or len(sl) == 0:
+            return
+        try:
+            import sounddevice as sd
+            sd.stop()
+            sd.play(sl, self._sr)
+            self._playing = True
+            self._play_wall_start = time.perf_counter()
+            self._play_from_s = s_s
+            self._play_to_s = e_s
+        except Exception as exc:
+            self._playing = False
+            self._status = f"播放失败: {exc}"
+
+    def _stop_playback(self) -> None:
+        if self._playing:
+            self._playing = False
+            try:
+                import sounddevice as sd
+                sd.stop()
+            except Exception:
+                pass
+
+    def _fmt_sec(self, sec: float) -> str:
+        m = int(max(0.0, sec) // 60)
+        s = max(0.0, sec) - m * 60
+        return f"{m:02d}:{s:04.1f}"
+
+    def _apply_zoom(self, factor: float, anchor_frac: float = 0.5) -> None:
+        new_span = float(np.clip(self._view_span / factor, 1.0 / 32.0, 1.0))
+        center_pos = self._view_start + anchor_frac * self._view_span
+        new_start = center_pos - anchor_frac * new_span
+        self._view_span = new_span
+        self._view_start = float(np.clip(new_start, 0.0, max(0.0, 1.0 - new_span)))
 
     def _save_wav(self, path: str) -> None:
-        if not path or self._samples is None or len(self._samples) == 0:
+        sl, _s, _e = self._active_slice()
+        if not path or sl is None or len(sl) == 0:
             return
-        import wave
         if not path.lower().endswith(".wav"):
             path = path + ".wav"
-        pcm = np.clip(self._samples, -1.0, 1.0)
-        pcm16 = (pcm * 32767.0).astype(np.int16)
-        with wave.open(path, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(max(8000, int(self._sr)))
-            wf.writeframes(pcm16.tobytes())
+        try:
+            pcm = np.clip(sl, -1.0, 1.0)
+            pcm16 = (pcm * 32767.0).astype(np.int16)
+            with wave.open(path, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(max(8000, int(self._sr)))
+                wf.writeframes(pcm16.tobytes())
+            self._status = f"已保存 {os.path.basename(path)}"
+        except Exception as exc:
+            self._status = f"保存 WAV 失败: {exc}"
+
+    def _save_mp3(self, path: str) -> None:
+        sl, _s, _e = self._active_slice()
+        if not path or sl is None or len(sl) == 0:
+            return
+        if not path.lower().endswith(".mp3"):
+            path = path + ".mp3"
+        sr = max(8000, int(self._sr))
+        pcm16 = (np.clip(sl, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+        self._status = f"正在编码 {os.path.basename(path)}..."
+
+        def _encode_worker() -> None:
+            try:
+                cmd = [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-f", "s16le", "-ar", str(sr), "-ac", "1",
+                    "-i", "pipe:0",
+                    "-codec:a", "libmp3lame", "-q:a", "2",
+                    path,
+                ]
+                proc = subprocess.run(cmd, input=pcm16, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+                if proc.returncode != 0:
+                    err = proc.stderr.decode("utf-8", errors="ignore").strip()
+                    self._status = f"保存 MP3 失败: {err[:100]}"
+                else:
+                    self._status = f"已保存 {os.path.basename(path)}"
+            except Exception as exc:
+                self._status = f"保存 MP3 失败: {exc}"
+
+        threading.Thread(target=_encode_worker, daemon=True).start()
 
     def render(self) -> None:
         imgui.push_id(f"aud_out_{self.key}")
-        th = current_theme()
-        imgui.text(self.label)
-        if self._samples is not None and len(self._samples) > 0:
-            dur = len(self._samples) / max(1, self._sr)
+        try:
+            th = current_theme()
+            playing = self.is_playing
+            dur = self._duration_s
+
+            imgui.text(self.label)
+            if self._status:
+                imgui.same_line()
+                imgui.text_colored(th.text_muted, self._status)
+
+            if self._samples is None or len(self._samples) == 0:
+                imgui.text_colored(th.text_muted, "暂无音频输出")
+                return
+
+            # Row 1: Play/Stop + Save WAV + Save MP3
+            if not playing:
+                with success_button(th):
+                    lbl = "播放选区###aud_out_play" if self.has_selection else "播放全部###aud_out_play"
+                    if imgui.button(lbl):
+                        self._play_audio()
+            else:
+                cur_s = min(self._play_to_s, self._play_from_s + (time.perf_counter() - self._play_wall_start))
+                with danger_button(th):
+                    if imgui.button(f"停止播放 ({self._fmt_sec(cur_s)})###aud_out_play"):
+                        self._stop_playback()
+
             imgui.same_line()
-            imgui.text_colored(th.text_muted, f"{dur:.2f}s @ {self._sr}Hz")
-            imgui.same_line()
-            with success_button(th):
-                if imgui.small_button("播放"):
-                    try:
-                        import sounddevice as sd
-                        sd.stop()
-                        sd.play(self._samples, self._sr)
-                    except Exception:
-                        pass
-            imgui.same_line()
-            if imgui.small_button("停止"):
-                try:
-                    import sounddevice as sd
-                    sd.stop()
-                except Exception:
-                    pass
-            imgui.same_line()
-            if imgui.small_button("保存 WAV"):
+            wav_lbl = "保存选区 WAV" if self.has_selection else "保存 WAV"
+            if imgui.button(wav_lbl):
                 dialogs = current_dialogs()
                 if dialogs is not None:
                     dialogs.save_file(
@@ -595,21 +749,180 @@ class AudioOutput(OutputWidget):
                         filters=["WAV 音频", "*.wav"],
                         callback=self._save_wav,
                     )
-            # Compact waveform preview
-            step = max(1, len(self._samples) // 360)
-            wave_ds = np.ascontiguousarray(self._samples[::step], dtype=np.float32)
-            imgui.plot_lines(
-                "##aud_wave",
-                wave_ds,
-                values_offset=0,
-                overlay_text=f"{dur:.2f}s",
-                scale_min=-1.0,
-                scale_max=1.0,
-                graph_size=imgui.ImVec2(-1.0, 96.0),
+            imgui.same_line()
+            mp3_lbl = "保存选区 MP3" if self.has_selection else "保存 MP3"
+            if imgui.button(mp3_lbl):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file(
+                        "保存音频为 MP3",
+                        filters=["MP3 音频", "*.mp3"],
+                        callback=self._save_mp3,
+                    )
+
+            # Row 2: Waveform zoom & selection toolbar (matching AudioInput)
+            if imgui.small_button("-##owzout"):
+                self._apply_zoom(1.0 / 1.4, 0.5)
+            imgui.same_line(0.0, 3.0)
+            zoom_pct = int(round((1.0 / max(1e-4, self._view_span)) * 100))
+            imgui.text_colored(th.text_muted, f"{zoom_pct}%")
+            imgui.same_line(0.0, 3.0)
+            if imgui.small_button("+##owzin"):
+                self._apply_zoom(1.4, 0.5)
+            imgui.same_line(0.0, 6.0)
+            if imgui.small_button("全部(1x)"):
+                self._view_start = 0.0
+                self._view_span = 1.0
+            if self.has_selection:
+                imgui.same_line(0.0, 8.0)
+                if imgui.small_button("清除选区"):
+                    self._sel_start_s = None
+                    self._sel_end_s = None
+                imgui.same_line(0.0, 6.0)
+                s_s, e_s = float(self._sel_start_s), float(self._sel_end_s)  # type: ignore[arg-type]
+                imgui.text_colored(th.amber, f"已选: {self._fmt_sec(s_s)} ~ {self._fmt_sec(e_s)} ({e_s - s_s:.2f}s)")
+            else:
+                imgui.same_line(0.0, 8.0)
+                imgui.text_colored(th.text_muted, "左键拖选片段 | 滚轮缩放 | 右键平移")
+
+            # Interactive Waveform Canvas (identical visual style to AudioInput)
+            avail_w = max(140.0, imgui.get_content_region_avail().x)
+            h = 104.0
+            ruler_h = 18.0
+            p0 = imgui.get_cursor_screen_pos()
+            p1 = imgui.ImVec2(p0.x + avail_w, p0.y + h)
+            dl = imgui.get_window_draw_list()
+
+            imgui.invisible_button(
+                f"##owave_hit_{self.key}",
+                imgui.ImVec2(avail_w, h),
+                imgui.ButtonFlags_.mouse_button_left
+                | imgui.ButtonFlags_.mouse_button_right
+                | imgui.ButtonFlags_.mouse_button_middle,
             )
-        else:
-            imgui.text_colored(th.text_muted, "暂无音频输出")
-        imgui.pop_id()
+            hovered = imgui.is_item_hovered()
+
+            if dur > 0.0:
+                if hovered:
+                    wheel = imgui.get_io().mouse_wheel
+                    if abs(wheel) > 1e-4:
+                        mp = imgui.get_mouse_pos()
+                        frac = float(np.clip((mp.x - p0.x) / avail_w, 0.0, 1.0))
+                        self._apply_zoom(1.25 if wheel > 0 else (1.0 / 1.25), frac)
+
+                pan_down = imgui.is_mouse_down(imgui.MouseButton_.right) or imgui.is_mouse_down(imgui.MouseButton_.middle)
+                pan_click = imgui.is_mouse_clicked(imgui.MouseButton_.right) or imgui.is_mouse_clicked(imgui.MouseButton_.middle)
+                if hovered and pan_click:
+                    self._panning = True
+                    self._pan_mouse_x = imgui.get_mouse_pos().x
+                    self._pan_start_view = self._view_start
+                if self._panning:
+                    if pan_down:
+                        dx_frac = (imgui.get_mouse_pos().x - self._pan_mouse_x) / avail_w
+                        self._view_start = float(np.clip(self._pan_start_view - dx_frac * self._view_span, 0.0, max(0.0, 1.0 - self._view_span)))
+                    else:
+                        self._panning = False
+
+                if hovered and imgui.is_mouse_clicked(imgui.MouseButton_.left):
+                    mp = imgui.get_mouse_pos()
+                    fx = float(np.clip((mp.x - p0.x) / avail_w, 0.0, 1.0))
+                    t_s = (self._view_start + fx * self._view_span) * dur
+                    self._selecting = True
+                    self._sel_anchor_s = t_s
+                    self._sel_start_s = t_s
+                    self._sel_end_s = t_s
+                if self._selecting:
+                    if imgui.is_mouse_down(imgui.MouseButton_.left):
+                        mp = imgui.get_mouse_pos()
+                        fx = float(np.clip((mp.x - p0.x) / avail_w, 0.0, 1.0))
+                        t_s = (self._view_start + fx * self._view_span) * dur
+                        self._sel_start_s = min(self._sel_anchor_s, t_s)
+                        self._sel_end_s = max(self._sel_anchor_s, t_s)
+                        self._sel_s_slider.set_value(self._sel_start_s)
+                        self._sel_e_slider.set_value(self._sel_end_s)
+                    else:
+                        self._selecting = False
+                        if self._sel_start_s is not None and self._sel_end_s is not None and (self._sel_end_s - self._sel_start_s) < 0.05:
+                            self._sel_start_s = None
+                            self._sel_end_s = None
+
+            # Draw background, ruler, and center axis
+            dl.add_rect_filled(p0, p1, u32(th.surface_alt), 4.0)
+            dl.add_rect_filled(p0, imgui.ImVec2(p1.x, p0.y + ruler_h), u32(with_alpha(th.card_bg, 0.85)), 4.0)
+            dl.add_rect(p0, p1, u32(th.border), 4.0, 1.0)
+            wave_top = p0.y + ruler_h
+            wave_h = h - ruler_h
+            mid_y = wave_top + wave_h * 0.5
+            dl.add_line(imgui.ImVec2(p0.x, mid_y), imgui.ImVec2(p1.x, mid_y), u32(with_alpha(th.border, 0.6)), 1.0)
+
+            # Time ruler labels
+            if dur > 0.0:
+                v0_s = self._view_start * dur
+                v1_s = (self._view_start + self._view_span) * dur
+                n_ticks = max(3, min(7, int(avail_w // 85)))
+                for ti in range(n_ticks):
+                    frac = ti / max(1, n_ticks - 1)
+                    tx = p0.x + frac * (avail_w - 42.0) + 4.0
+                    ts = v0_s + frac * (v1_s - v0_s)
+                    dl.add_text(imgui.ImVec2(tx, p0.y + 2.0), u32(th.text_muted), self._fmt_sec(ts))
+
+            # Draw symmetrical peak-amplitude waveform bars
+            s_i0 = int(round(self._view_start * len(self._samples)))
+            s_i1 = max(s_i0 + 1, int(round((self._view_start + self._view_span) * len(self._samples))))
+            vis_samples = self._samples[s_i0:s_i1]
+            if len(vis_samples) > 0:
+                n_bars = max(40, min(260, int(avail_w // 2.5)))
+                step = max(1, len(vis_samples) // n_bars)
+                bar_w = avail_w / n_bars
+                col_main = u32(th.accent)
+                for i in range(n_bars):
+                    seg = vis_samples[i * step : (i + 1) * step]
+                    if len(seg) == 0:
+                        break
+                    amp = float(np.max(np.abs(seg)))
+                    bh = max(1.0, min(wave_h * 0.44, amp * wave_h * 0.44))
+                    x = p0.x + i * bar_w + bar_w * 0.5
+                    dl.add_line(imgui.ImVec2(x, mid_y - bh), imgui.ImVec2(x, mid_y + bh), col_main, 1.5)
+
+            # Draw selection highlight overlay
+            if self.has_selection and dur > 0.0:
+                v0_s = self._view_start * dur
+                v_dur = max(1e-4, self._view_span * dur)
+                sx0 = p0.x + float(np.clip((float(self._sel_start_s) - v0_s) / v_dur, 0.0, 1.0)) * avail_w  # type: ignore[arg-type]
+                sx1 = p0.x + float(np.clip((float(self._sel_end_s) - v0_s) / v_dur, 0.0, 1.0)) * avail_w    # type: ignore[arg-type]
+                if sx1 > sx0 + 1.0:
+                    dl.add_rect_filled(imgui.ImVec2(sx0, wave_top), imgui.ImVec2(sx1, p1.y), u32(with_alpha(th.amber, 0.24)), 0.0)
+                    dl.add_line(imgui.ImVec2(sx0, wave_top), imgui.ImVec2(sx0, p1.y), u32(th.amber), 2.0)
+                    dl.add_line(imgui.ImVec2(sx1, wave_top), imgui.ImVec2(sx1, p1.y), u32(th.amber), 2.0)
+
+            # Draw live playhead cursor
+            if playing and dur > 0.0:
+                cur_s = min(self._play_to_s, self._play_from_s + (time.perf_counter() - self._play_wall_start))
+                v0_s = self._view_start * dur
+                v_dur = max(1e-4, self._view_span * dur)
+                frac = (cur_s - v0_s) / v_dur
+                if 0.0 <= frac <= 1.0:
+                    px = p0.x + frac * avail_w
+                    dl.add_line(imgui.ImVec2(px, wave_top), imgui.ImVec2(px, p1.y), u32(th.red), 2.0)
+
+            # Keyboard-friendly fine-tuning for selection range
+            if dur > 0.1:
+                if imgui.tree_node("精确选区时间微调（键盘步进）"):
+                    if self._sel_s_slider.render():
+                        s_v = float(self._sel_s_slider.get_value())
+                        e_v = max(s_v + 0.1, float(self._sel_e_slider.get_value()))
+                        self._sel_e_slider.set_value(min(dur, e_v))
+                        self._sel_start_s = s_v
+                        self._sel_end_s = float(self._sel_e_slider.get_value())
+                    if self._sel_e_slider.render():
+                        e_v = float(self._sel_e_slider.get_value())
+                        s_v = min(e_v - 0.1, float(self._sel_s_slider.get_value()))
+                        self._sel_s_slider.set_value(max(0.0, s_v))
+                        self._sel_start_s = float(self._sel_s_slider.get_value())
+                        self._sel_end_s = e_v
+                    imgui.tree_pop()
+        finally:
+            imgui.pop_id()
 
 
 class TableOutput(OutputWidget):

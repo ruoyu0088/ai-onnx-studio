@@ -77,6 +77,16 @@ class StarVector1BSvgUI(ModelUI):
                 tooltip="生成的 SVG 代码最大长度；简单图标约 300~800，复杂 Logo 建议 2048~3072",
             ),
             SteppedSlider(
+                "no_repeat_ngram",
+                label="防死循环 N-gram",
+                min_val=0,
+                max_val=20,
+                default=10,
+                step=1,
+                is_int=True,
+                tooltip="禁止连续 N 个 Token 重复出现（0=关闭，默认 10 可彻底根治 c-0.1-0.2... 坐标死循环）",
+            ),
+            SteppedSlider(
                 "rep_penalty",
                 label="防复读惩罚",
                 min_val=1.00,
@@ -179,7 +189,8 @@ class StarVector1BSvgUI(ModelUI):
             raise ValueError("请先选择或粘贴一张要转为 SVG 矢量的图片")
 
         max_tokens = int(inputs["max_tokens"])
-        rep_penalty = float(inputs.get("rep_penalty", 1.08))
+        no_repeat_n = int(inputs.get("no_repeat_ngram", 10))
+        rep_penalty = float(inputs.get("rep_penalty", 1.05))
         temperature = float(inputs.get("temperature", 0.25))
         seed = int(inputs.get("seed", 42))
         render_size = int(inputs["render_size"])
@@ -213,6 +224,7 @@ class StarVector1BSvgUI(ModelUI):
         past = [np.zeros((1, 0, kv_dim), dtype=kv_dt)] * len(past_names)
         pos = 0
         out_ids: list[int] = []
+        seen_ngrams: dict[tuple[int, ...], set[int]] = {}
         rng = np.random.default_rng(seed)
 
         for step_i in range(max_tokens):
@@ -227,6 +239,14 @@ class StarVector1BSvgUI(ModelUI):
             past = res[1:]
             pos += seq_len
             logits = np.asarray(res[0][0], dtype=np.float32).copy()
+
+            # Hard no-repeat N-gram block: mathematically prevents coordinate/tag infinite loops
+            if no_repeat_n >= 2 and len(out_ids) >= no_repeat_n - 1:
+                ng_key = tuple(out_ids[-(no_repeat_n - 1):])
+                banned = seen_ngrams.get(ng_key)
+                if banned:
+                    for bt in banned:
+                        logits[bt] = -1e9
 
             # Sliding-window repetition penalty (last 64 tokens) to break coordinate/tag loops
             if rep_penalty > 1.0 and out_ids:
@@ -254,6 +274,10 @@ class StarVector1BSvgUI(ModelUI):
                 tok_id = int(rng.choice(idx_s[keep], p=probs_k))
             else:
                 tok_id = int(np.argmax(logits))
+
+            if no_repeat_n >= 2 and len(out_ids) >= no_repeat_n - 1:
+                ng_key = tuple(out_ids[-(no_repeat_n - 1):])
+                seen_ngrams.setdefault(ng_key, set()).add(tok_id)
 
             if tok_id == _EOS:
                 break

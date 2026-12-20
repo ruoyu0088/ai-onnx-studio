@@ -435,14 +435,22 @@ class ColorInput(InputWidget):
         return self._picker.hex != prev
 
 
+def _pil_to_rgb_white_bg(im: Any) -> np.ndarray:
+    from PIL import Image
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        return np.array(Image.alpha_composite(bg, rgba).convert("RGB"), dtype=np.uint8)
+    return np.array(im.convert("RGB"), dtype=np.uint8)
+
+
 def _load_image_rgb(path: str) -> np.ndarray | None:
     if not path or not os.path.isfile(path):
         return None
     try:
         from PIL import Image
         with Image.open(path) as im:
-            rgb = im.convert("RGB")
-            return np.array(rgb, dtype=np.uint8)
+            return _pil_to_rgb_white_bg(im)
     except Exception:
         data = np.fromfile(path, dtype=np.uint8)
         bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
@@ -456,7 +464,7 @@ def _grab_clipboard_rgb() -> np.ndarray | None:
         from PIL import Image, ImageGrab
         grabbed = ImageGrab.grabclipboard()
         if isinstance(grabbed, Image.Image):
-            return np.array(grabbed.convert("RGB"), dtype=np.uint8)
+            return _pil_to_rgb_white_bg(grabbed)
         if isinstance(grabbed, list):
             for p in grabbed:
                 if isinstance(p, str) and os.path.isfile(p):

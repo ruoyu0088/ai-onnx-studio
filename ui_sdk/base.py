@@ -32,6 +32,20 @@ class RunContext:
     def set_cache(self, key: str, value: Any) -> None:
         self._state[key] = value
 
+    def get_model(self, model_key: str) -> Any:
+        """Fetch another registered ModelEntry from the local registry (for multi-model pipelines)."""
+        from core.registry import get_registry
+        return get_registry().get(model_key)
+
+    def get_session(self, model_key: str, provider_mode: str | None = None) -> Any:
+        """Load or reuse an ONNX Runtime InferenceSession for another registered model."""
+        entry = self.get_model(model_key)
+        if entry is None or not entry.exists or entry.is_pipeline:
+            raise FileNotFoundError(f"未找到可用本地模型: {model_key}")
+        from core.runtime import get_runtime_manager
+        sess, _ = get_runtime_manager().get_session(entry.model_path, provider_mode=provider_mode)
+        return sess
+
 
 class InputWidget:
     """Base class for all declarative input widgets."""
@@ -156,7 +170,7 @@ SDK_LLM_DOCS = """## `ui_sdk` 声明式 UI 库使用说明
 **严格规范**：
 1. 不要直接调用底层 `imgui.*` API，仅使用下方提供的声明式组件。
 2. `run(self, ctx, inputs)` 会自动在后台线程执行，请直接写同步推理代码并返回一个 `dict`，其 key 与 `build_outputs()` 中定义的组件 key 对应。
-3. `ctx` 提供：`ctx.ort_session`（`onnxruntime.InferenceSession`，若类属性 `needs_ort_session = False` 则为 `None`）、`ctx.model_path`、`ctx.model_dir`、`ctx.path_in_dir("文件名")`、`ctx.spec`、`ctx.get_cache(k)` / `ctx.set_cache(k, v)`（用于缓存模型实例避免重复加载）。
+3. `ctx` 提供：`ctx.ort_session`（`onnxruntime.InferenceSession`，若类属性 `needs_ort_session = False` 则为 `None`）、`ctx.model_path`、`ctx.model_dir`、`ctx.path_in_dir("文件名")`、`ctx.spec`、`ctx.get_cache(k)` / `ctx.set_cache(k, v)`，以及多模型协同接口 `ctx.get_model(key)` / `ctx.get_session(key)`。
 4. 数值调节控件请优先使用 `SteppedSlider` 或 `NumberInput`（内置滑块+精确输入框+键盘方向键步进，对鼠标友好）。
 
 ### 可用输入组件 (`from ui_sdk import ...`)
@@ -172,6 +186,7 @@ SDK_LLM_DOCS = """## `ui_sdk` 声明式 UI 库使用说明
 - `Checkbox(key, label="", default=False)` -> 返回 `bool`
 - `Select(key, label="", options=["a", "b"], default=0)` -> 返回选中的字符串 `str`
 - `FileInput(key, label="", mode="file", filters=None)` -> 返回文件路径 `str`
+- `ModelPicker(key, label="", default_key="", filter_task="")` -> 从本地模型库选择一个模型，返回其 `model_key: str`（用于多模型管线）
 - `RawTensorInput(key, label="", shape=[1, 3, 224, 224], dtype="float32")` -> 返回 `np.ndarray`
 
 ### 可用输出组件 (`from ui_sdk import ...`)

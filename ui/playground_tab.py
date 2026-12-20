@@ -119,9 +119,12 @@ class PlaygroundTab:
         self.app.log(f"正在加载模型: {entry.name} ({entry.model_path})", "cmd")
 
         rt = get_runtime_manager()
-        self.spec = rt.get_spec(entry.model_path, force_refresh=True)
-        if self.spec.error:
-            self.app.log(f"模型自省提示: {self.spec.error}", "warn")
+        if entry.is_pipeline:
+            self.spec = ModelSpec(model_path="", description=entry.description)
+        else:
+            self.spec = rt.get_spec(entry.model_path, force_refresh=True)
+            if self.spec.error:
+                self.app.log(f"模型自省提示: {self.spec.error}", "warn")
 
         if not force_auto and entry.has_custom_ui:
             res = load_custom_ui(entry, self.spec)
@@ -213,13 +216,13 @@ class PlaygroundTab:
             try:
                 sess = None
                 active_provs: list[str] = []
-                if ui_obj.needs_ort_session:
+                if ui_obj.needs_ort_session and not entry.is_pipeline and entry.model_path:
                     rt = get_runtime_manager()
                     sess, active_provs = rt.get_session(entry.model_path, provider_mode=provider_mode)
                     if rt.last_fallback_note:
                         self.app.log(rt.last_fallback_note, "warn")
                 else:
-                    active_provs = ["Custom/Native"]
+                    active_provs = ["Pipeline/Custom"]
 
                 ctx = RunContext(
                     model_key=entry.key,
@@ -443,36 +446,49 @@ class PlaygroundTab:
             return
 
         if imgui.begin_child("##pg_bottom_info", ImVec2(0.0, 0.0), imgui.ChildFlags_.borders):
-            imgui.text_colored(th.text_muted, f"模型路径: {self.entry.model_path}  ({self.entry.size_mb:.2f} MB)")
-            if self.spec.error:
+            if self.entry.is_pipeline:
+                imgui.text_colored(th.accent, f"多模型管线: {self.entry.name}")
                 imgui.same_line()
-                imgui.text_colored(th.amber, f"  |  {self.spec.error}")
-            imgui.separator()
+                imgui.text_colored(th.text_muted, f"  |  脚本: {self.entry.ui_script_path}")
+                imgui.separator()
+                reg = get_registry()
+                for mk in self.entry.required_models:
+                    me = reg.get(mk)
+                    if me is not None and me.exists:
+                        imgui.text_colored(th.green, f"  [已就绪] {me.name} ({mk}) — {me.size_mb:.1f} MB")
+                    else:
+                        imgui.text_colored(th.amber, f"  [待下载] {mk} — 请在「模型探索 (HF)」一键下载")
+            else:
+                imgui.text_colored(th.text_muted, f"模型路径: {self.entry.model_path}  ({self.entry.size_mb:.2f} MB)")
+                if self.spec.error:
+                    imgui.same_line()
+                    imgui.text_colored(th.amber, f"  |  {self.spec.error}")
+                imgui.separator()
 
-            if imgui.begin_table("##pg_info_cols", 3, imgui.TableFlags_.resizable | imgui.TableFlags_.borders_inner_v):
-                imgui.table_setup_column("Inputs", imgui.TableColumnFlags_.width_stretch)
-                imgui.table_setup_column("Outputs", imgui.TableColumnFlags_.width_stretch)
-                imgui.table_setup_column("同目录辅助文件 / 元信息", imgui.TableColumnFlags_.width_stretch)
-                imgui.table_next_row()
+                if imgui.begin_table("##pg_info_cols", 3, imgui.TableFlags_.resizable | imgui.TableFlags_.borders_inner_v):
+                    imgui.table_setup_column("Inputs", imgui.TableColumnFlags_.width_stretch)
+                    imgui.table_setup_column("Outputs", imgui.TableColumnFlags_.width_stretch)
+                    imgui.table_setup_column("同目录辅助文件 / 元信息", imgui.TableColumnFlags_.width_stretch)
+                    imgui.table_next_row()
 
-                imgui.table_set_column_index(0)
-                imgui.text_colored(th.accent, f"Inputs ({len(self.spec.inputs)})")
-                for t in self.spec.inputs:
-                    imgui.bullet_text(f"{t.name}: {t.short_dtype}{t.shape_str}")
+                    imgui.table_set_column_index(0)
+                    imgui.text_colored(th.accent, f"Inputs ({len(self.spec.inputs)})")
+                    for t in self.spec.inputs:
+                        imgui.bullet_text(f"{t.name}: {t.short_dtype}{t.shape_str}")
 
-                imgui.table_set_column_index(1)
-                imgui.text_colored(th.cyan, f"Outputs ({len(self.spec.outputs)})")
-                for t in self.spec.outputs:
-                    imgui.bullet_text(f"{t.name}: {t.short_dtype}{t.shape_str}")
+                    imgui.table_set_column_index(1)
+                    imgui.text_colored(th.cyan, f"Outputs ({len(self.spec.outputs)})")
+                    for t in self.spec.outputs:
+                        imgui.bullet_text(f"{t.name}: {t.short_dtype}{t.shape_str}")
 
-                imgui.table_set_column_index(2)
-                imgui.text_colored(th.text_muted, f"辅助文件 ({len(self.spec.sibling_files)})")
-                if self.spec.producer_name:
-                    imgui.text_colored(th.text_muted, f"Producer: {self.spec.producer_name}")
-                for fn in self.spec.sibling_files[:8]:
-                    imgui.bullet_text(fn)
+                    imgui.table_set_column_index(2)
+                    imgui.text_colored(th.text_muted, f"辅助文件 ({len(self.spec.sibling_files)})")
+                    if self.spec.producer_name:
+                        imgui.text_colored(th.text_muted, f"Producer: {self.spec.producer_name}")
+                    for fn in self.spec.sibling_files[:8]:
+                        imgui.bullet_text(fn)
 
-                imgui.end_table()
+                    imgui.end_table()
         imgui.end_child()
 
     def _render_ai_modal_body(self) -> None:

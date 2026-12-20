@@ -50,7 +50,21 @@ def build_generation_prompt(
         parts.append(f"- **任务类型**: `{entry.task}`")
     if entry.description:
         parts.append(f"- **模型说明**: {entry.description}")
-    parts.append(spec.to_markdown_summary())
+    if entry.is_pipeline and entry.required_models:
+        from core.registry import get_registry
+        from core.runtime import get_runtime_manager
+        reg = get_registry()
+        rt = get_runtime_manager()
+        parts.append("\n### 管线关联子模型规格")
+        for mk in entry.required_models:
+            sub = reg.get(mk)
+            if sub is not None and sub.exists:
+                parts.append(f"\n#### 子模型 `{sub.key}` ({sub.name})")
+                parts.append(rt.get_spec(sub.model_path).to_markdown_summary())
+            else:
+                parts.append(f"- `{mk}` (尚未下载)")
+    else:
+        parts.append(spec.to_markdown_summary())
 
     if current_code.strip():
         parts.extend([

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import threading
 import time
 import wave
@@ -1197,8 +1198,19 @@ class AudioInput(InputWidget):
                 self._samples = arr
                 self._path = path
             else:
-                self._status = "仅直接支持 .wav / .pcm 文件"
-                return
+                cmd = [
+                    "ffmpeg", "-v", "error", "-i", path,
+                    "-vn", "-ac", "1", "-ar", str(self.sample_rate),
+                    "-f", "s16le", "pipe:1",
+                ]
+                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+                if proc.returncode != 0 or not proc.stdout:
+                    err = proc.stderr.decode("utf-8", errors="ignore").strip()
+                    self._status = f"ffmpeg 解码失败（请确认已安装 ffmpeg）: {err[:120]}"
+                    return
+                raw = np.frombuffer(proc.stdout, dtype=np.int16)
+                self._samples = raw.astype(np.float32) / 32768.0
+                self._path = path
             dur = len(self._samples) / max(1, self.sample_rate)
             self._status = f"{os.path.basename(path)} ({dur:.2f}s @ {self.sample_rate}Hz)"
         except Exception as exc:
@@ -1265,12 +1277,12 @@ class AudioInput(InputWidget):
             imgui.same_line()
             imgui.text_colored(th.text_muted, self._status)
 
-        if imgui.button("选择音频 (.wav/.pcm)"):
+        if imgui.button("选择音频 / 视频文件"):
             dialogs = current_dialogs()
             if dialogs is not None:
                 dialogs.open_file(
-                    "选择音频文件",
-                    filters=["Audio", "*.wav *.pcm", "All Files", "*"],
+                    "选择音频或视频文件",
+                    filters=["Audio/Video", "*.wav *.mp3 *.m4a *.flac *.ogg *.pcm *.mp4 *.mkv *.mov", "All Files", "*"],
                     callback=lambda p: self._load_audio_file(p) if p else None,
                 )
         imgui.same_line()
@@ -1436,4 +1448,65 @@ class RawTensorInput(InputWidget):
                 imgui.text_colored(th.text_muted, os.path.basename(self._npy_path))
 
         imgui.pop_id()
+        return changed
+
+
+class ModelPicker(InputWidget):
+    """Selects a local ONNX model from the registry (for multi-model pipelines)."""
+
+    def __init__(
+        self,
+        key: str,
+        label: str = "选择模型",
+        *,
+        default_key: str = "",
+        filter_task: str = "",
+        tooltip: str = "",
+    ) -> None:
+        super().__init__(key, label, tooltip)
+        self._val: str = default_key
+        self.filter_task = filter_task.lower().strip()
+
+    def get_value(self) -> str:
+        return self._val
+
+    def set_value(self, value: Any) -> None:
+        self._val = str(value or "")
+
+    def render(self) -> bool:
+        from core.registry import get_registry
+
+        changed = False
+        th = current_theme()
+        imgui.push_id(f"mpick_{self.key}")
+        try:
+            models = [
+                m for m in get_registry().list_models()
+                if not m.is_pipeline and (not self.filter_task or self.filter_task in (m.task or "").lower())
+            ]
+            cur = get_registry().get(self._val) if self._val else None
+            ok = bool(cur is not None and cur.exists)
+
+            imgui.text(self.label)
+            imgui.same_line()
+            if ok:
+                imgui.text_colored(th.green, "[已就绪]")
+            else:
+                imgui.text_colored(th.amber, f"[未下载: 请到「模型探索 (HF)」下载 {self._val or ''}]")
+
+            preview = f"{cur.name} ({cur.key})" if ok and cur is not None else (f"未找到 ({self._val})" if self._val else "（请选择本地模型）")
+            imgui.set_next_item_width(-1.0)
+            if imgui.begin_combo("##mp_cmb", preview):
+                for m in models:
+                    if not m.exists:
+                        continue
+                    is_sel = m.key == self._val
+                    if imgui.selectable(f"{m.name} ({m.key})##{m.key}", is_sel)[0]:
+                        self._val = m.key
+                        changed = True
+                    if is_sel:
+                        imgui.set_item_default_focus()
+                imgui.end_combo()
+        finally:
+            imgui.pop_id()
         return changed

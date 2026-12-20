@@ -25,7 +25,7 @@ class ModelEntry:
     key: str
     name: str
     model_path: str
-    source: str = "local"  # "local" | "huggingface" | "curated"
+    source: str = "local"  # "local" | "huggingface" | "curated" | "pipeline"
     repo_id: str = ""
     task: str = ""
     description: str = ""
@@ -33,14 +33,18 @@ class ModelEntry:
     added_at: float = field(default_factory=time.time)
     last_used_at: float = 0.0
     tags: list[str] = field(default_factory=list)
+    is_pipeline: bool = False
+    required_models: list[str] = field(default_factory=list)
 
     @property
     def model_dir(self) -> str:
-        return os.path.dirname(self.model_path)
+        return os.path.dirname(self.model_path) if self.model_path else ""
 
     @property
     def exists(self) -> bool:
-        return os.path.isfile(self.model_path)
+        if self.is_pipeline:
+            return self.has_custom_ui
+        return bool(self.model_path and os.path.isfile(self.model_path))
 
     @property
     def size_mb(self) -> float:
@@ -70,6 +74,7 @@ class ModelRegistry:
         self._entries: dict[str, ModelEntry] = {}
         self.load()
         self.scan_directories()
+        self.ensure_builtin_pipelines()
 
     @property
     def registry_path(self) -> Path:
@@ -95,8 +100,10 @@ class ModelRegistry:
                     added_at=float(item.get("added_at", time.time())),
                     last_used_at=float(item.get("last_used_at", 0.0)),
                     tags=list(item.get("tags", []) or []),
+                    is_pipeline=bool(item.get("is_pipeline", False)),
+                    required_models=list(item.get("required_models", []) or []),
                 )
-                if entry.key and entry.model_path:
+                if entry.key and (entry.model_path or entry.is_pipeline):
                     self._entries[entry.key] = entry
         except Exception:
             pass
@@ -208,6 +215,34 @@ class ModelRegistry:
             self.save()
             return True
         return False
+
+    def ensure_builtin_pipelines(self) -> None:
+        """Register built-in multi-model pipelines."""
+        pipelines = [
+            ModelEntry(
+                key="meeting_diarization_asr",
+                name="[管线] 多人会议说话人分离 + 中/日语识别",
+                model_path="",
+                source="pipeline",
+                task="speaker-diarization-asr",
+                description="组合 Pyannote 说话人切分 + 3D-Speaker CAM++ 声纹聚类 + SenseVoice/Paraformer 语音识别，支持选择中文或日语输出带说话人标签的会议纪要。",
+                tags=["pipeline", "diarization", "asr", "zh", "ja"],
+                is_pipeline=True,
+                required_models=["pyannote_seg_3", "speaker_campplus", "sensevoice_small", "paraformer_asr"],
+            ),
+        ]
+        changed = False
+        for pl in pipelines:
+            if pl.key not in self._entries:
+                self._entries[pl.key] = pl
+                changed = True
+            else:
+                # Keep pipeline metadata fresh
+                cur = self._entries[pl.key]
+                cur.is_pipeline = True
+                cur.required_models = pl.required_models
+        if changed:
+            self.save()
 
     def scan_directories(self) -> int:
         """Scan models_root and configured local_scan_dirs for .onnx files."""

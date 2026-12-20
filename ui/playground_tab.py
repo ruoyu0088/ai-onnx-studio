@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import threading
 import time
 import traceback
 from typing import TYPE_CHECKING, Any
+
+import numpy as np
 
 from imgui_bundle import ImVec2, imgui
 from imgui_kit import (
@@ -202,6 +205,78 @@ class PlaygroundTab:
         copy_text(prompt)
         self.app.toast("已复制完整 AI 提示词，可直接粘贴到 ChatGPT / DeepSeek", "ok")
         self.app.log(f"已复制「{self.entry.name}」的 AI 提示词（{len(prompt)} 字符）", "info")
+
+    def _summarize_widget_value(self, w: Any, val: Any) -> Any:
+        if isinstance(val, np.ndarray):
+            return f"<ndarray shape={list(val.shape)} dtype={val.dtype}>"
+        if isinstance(val, dict):
+            out: dict[str, Any] = {}
+            for k, v in val.items():
+                if k == "samples" and isinstance(v, np.ndarray):
+                    sr = int(val.get("sample_rate", 16000) or 16000)
+                    out["samples_duration_s"] = round(len(v) / float(max(1, sr)), 2)
+                    out["samples_len"] = int(len(v))
+                elif k == "full_samples" and isinstance(v, np.ndarray):
+                    sr = int(val.get("sample_rate", 16000) or 16000)
+                    out["full_duration_s"] = round(len(v) / float(max(1, sr)), 2)
+                elif isinstance(v, np.ndarray):
+                    out[k] = f"<ndarray shape={list(v.shape)} dtype={v.dtype}>"
+                else:
+                    out[k] = v
+            return out
+        # For ModelPicker, also attach resolved model status
+        if type(w).__name__ == "ModelPicker" and isinstance(val, str):
+            me = get_registry().get(val) if val else None
+            return {
+                "selected_key": val,
+                "exists": bool(me is not None and me.exists),
+                "path": me.model_path if me is not None else "",
+            }
+        return val
+
+    def copy_widget_settings(self) -> str:
+        if self.entry is None or self.model_ui is None:
+            self.app.toast("请先加载一个模型", "warn")
+            return ""
+        reg = get_registry()
+        widgets_info: list[dict[str, Any]] = []
+        for w in self.model_ui.inputs:
+            try:
+                raw_v = w.get_value()
+                val_s = self._summarize_widget_value(w, raw_v)
+            except Exception as exc:
+                val_s = f"<error: {exc}>"
+            widgets_info.append({
+                "key": w.key,
+                "label": w.label,
+                "type": type(w).__name__,
+                "value": val_s,
+            })
+
+        payload: dict[str, Any] = {
+            "model": {
+                "key": self.entry.key,
+                "name": self.entry.name,
+                "is_pipeline": self.entry.is_pipeline,
+                "is_custom_ui": self.is_custom_ui,
+                "provider_mode": self.app.current_provider_mode,
+                "active_providers": self.active_providers,
+            },
+            "inputs": widgets_info,
+        }
+        if self.entry.is_pipeline and self.entry.required_models:
+            payload["pipeline_models"] = {
+                mk: {
+                    "exists": bool((m := reg.get(mk)) is not None and m.exists),
+                    "path": m.model_path if m is not None else "",
+                }
+                for mk in self.entry.required_models
+            }
+        text = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+        copy_text(text)
+        self.app.toast("已复制当前全部控件参数配置（可直接粘贴发给我排查）", "ok")
+        self.app.log(f"已复制「{self.entry.name}」的控件参数快照（{len(widgets_info)} 项）", "info")
+        return text
 
     def handle_paste_image_shortcut(self) -> bool:
         if self.model_ui is None:
@@ -439,6 +514,12 @@ class PlaygroundTab:
                 imgui.same_line()
                 if imgui.button("复制提示词"):
                     self.copy_prompt_shortcut()
+
+                imgui.same_line()
+                if imgui.button("复制参数"):
+                    self.copy_widget_settings()
+                if imgui.is_item_hovered():
+                    tooltip("复制当前界面所有输入控件的设置（JSON），方便对比参数与排查问题")
 
                 if self.is_custom_ui:
                     imgui.same_line()

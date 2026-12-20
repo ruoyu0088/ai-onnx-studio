@@ -153,6 +153,7 @@ class AIOnnxStudioApp(DesktopApp):
                 CommandItem("run", "运行当前模型推理", self.playground.trigger_run, category="游乐场", shortcut="Ctrl+Enter"),
                 CommandItem("ai_ui", "打开 AI 定制 UI 窗口", self._open_ai_codegen, category="AI 定制"),
                 CommandItem("copy_p", "复制当前模型 AI 提示词", self.playground.copy_prompt_shortcut, category="AI 定制", shortcut="Ctrl+Shift+C"),
+                CommandItem("copy_cfg", "复制当前界面所有控件参数 (JSON)", self.playground.copy_widget_settings, category="调试"),
                 CommandItem("tab_pg", "切换到模型游乐场", lambda: self.tabs.select("playground"), category="导航"),
                 CommandItem("tab_hub", "切换到模型探索 (Hugging Face)", lambda: self.tabs.select("hub"), category="导航"),
                 CommandItem("tab_lib", "切换到本地模型库", lambda: self.tabs.select("library"), category="导航"),

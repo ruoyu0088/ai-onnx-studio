@@ -152,14 +152,14 @@ class ImageOutput(OutputWidget):
 
         if self._rgba_before is not None and self._view_mode == 1:
             half_w = max(80.0, (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) * 0.5)
-            self._prev_before.render(half_w, self.height)
+            self._prev_before.render(width=half_w, height=self.height)
             imgui.same_line()
-            self._prev.render(half_w, self.height)
+            self._prev.render(width=half_w, height=self.height)
         else:
             if self._rgba_before is not None and self._view_mode == 2:
                 if self._wipe.render():
                     self._refresh_texture()
-            self._prev.render(0.0, self.height)
+            self._prev.render(width=0.0, height=self.height)
         imgui.pop_id()
 
     def dispose(self) -> None:
@@ -257,7 +257,7 @@ class DetectionOverlay(OutputWidget):
                 dialogs = current_dialogs()
                 if dialogs is not None:
                     dialogs.save_file("保存检测结果", filters=["PNG", "*.png"], callback=self._save_png)
-        self._prev.render(0.0, self.height)
+        self._prev.render(width=0.0, height=self.height)
         imgui.pop_id()
 
     def dispose(self) -> None:
@@ -367,7 +367,7 @@ class MaskOverlay(OutputWidget):
             if self._mode == 0 and self._rgb is not None:
                 if self._opacity.render():
                     self._rebuild_preview()
-        self._prev.render(0.0, self.height)
+        self._prev.render(width=0.0, height=self.height)
         imgui.pop_id()
 
     def dispose(self) -> None:

@@ -547,7 +547,7 @@ class ImageInput(InputWidget):
                 self.set_value(None)
                 changed = True
 
-        self._preview.render(0.0, self.preview_height)
+        self._preview.render(width=0.0, height=self.preview_height)
         imgui.pop_id()
         return changed
 
@@ -627,7 +627,7 @@ class ImageBoxInput(InputWidget):
         # Render image + overlay box + mouse drag
         cursor = imgui.get_cursor_screen_pos()
         avail_w = max(120.0, imgui.get_content_region_avail().x)
-        self._preview.render(avail_w, self.preview_height)
+        self._preview.render(width=avail_w, height=self.preview_height)
         rgb = self._img_in.get_value()
         if rgb is not None:
             ih, iw = rgb.shape[:2]
@@ -735,7 +735,7 @@ class ImagePointInput(InputWidget):
 
         cursor = imgui.get_cursor_screen_pos()
         avail_w = max(120.0, imgui.get_content_region_avail().x)
-        self._preview.render(avail_w, self.preview_height)
+        self._preview.render(width=avail_w, height=self.preview_height)
         rgb = self._img_in.get_value()
         if rgb is not None:
             ih, iw = rgb.shape[:2]
@@ -844,7 +844,7 @@ class VideoFrameInput(InputWidget):
             if self._frame_slider.render():
                 self._read_frame(int(self._frame_slider.get_value()))
                 changed = True
-        self._preview.render(0.0, self.preview_height)
+        self._preview.render(width=0.0, height=self.preview_height)
         imgui.pop_id()
         return changed
 

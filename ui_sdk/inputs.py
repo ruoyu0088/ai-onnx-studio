@@ -22,6 +22,7 @@ from imgui_kit import (
     danger_button,
     success_button,
     tooltip as kit_tooltip,
+    trim_label,
     u32,
     with_alpha,
 )
@@ -36,6 +37,32 @@ def _clamp(val: float, lo: float | None, hi: float | None) -> float:
     if hi is not None and val > hi:
         val = hi
     return val
+
+
+def _render_inline_label(label: str, hint: str = "", *, label_frac: float = 0.36) -> float:
+    """Render a frame-aligned left label on the same row and return remaining width for the control.
+
+    Falls back to stacked layout only if the container is very narrow (< 260 px).
+    """
+    avail = max(120.0, imgui.get_content_region_avail().x)
+    if avail < 260.0:
+        imgui.text(label)
+        if (hint or label) and imgui.is_item_hovered():
+            kit_tooltip(hint or label)
+        return avail
+
+    label_w = max(110.0, min(230.0, avail * label_frac))
+    start_x = imgui.get_cursor_pos_x()
+    imgui.align_text_to_frame_padding()
+    shown = trim_label(label, label_w - 8.0)
+    imgui.text(shown)
+    if imgui.is_item_hovered():
+        full_tip = f"{label}\n{hint}" if (hint and shown != label) else (hint or (label if shown != label else ""))
+        if full_tip:
+            kit_tooltip(full_tip)
+    imgui.same_line()
+    imgui.set_cursor_pos_x(start_x + label_w)
+    return max(100.0, avail - label_w)
 
 
 def _handle_keyboard_step(
@@ -104,16 +131,13 @@ class SteppedSlider(InputWidget):
     def render(self) -> bool:
         changed = False
         imgui.push_id(f"stepped_slider_{self.key}")
-        imgui.text(self.label)
         hint = self.tooltip or "支持拖动滑块、右侧直接输入数值、点击 -/+ 或聚焦后按方向键微调（Shift=10x，Ctrl=0.1x）"
-        if imgui.is_item_hovered():
-            kit_tooltip(hint)
+        ctrl_w = _render_inline_label(self.label, hint)
 
-        avail = max(160.0, imgui.get_content_region_avail().x)
         btn_w = imgui.get_frame_height()
-        input_w = min(84.0, max(62.0, avail * 0.24))
+        input_w = min(76.0, max(54.0, ctrl_w * 0.24))
         sp = imgui.get_style().item_spacing.x
-        slider_w = max(60.0, avail - input_w - btn_w * 2 - sp * 3)
+        slider_w = max(48.0, ctrl_w - input_w - btn_w * 2 - sp * 3)
 
         # 1. Slider
         imgui.set_next_item_width(slider_w)
@@ -209,11 +233,8 @@ class NumberInput(InputWidget):
     def render(self) -> bool:
         changed = False
         imgui.push_id(f"num_in_{self.key}")
-        imgui.text(self.label)
-        if self.tooltip and imgui.is_item_hovered():
-            kit_tooltip(self.tooltip)
-        avail = max(120.0, imgui.get_content_region_avail().x)
-        imgui.set_next_item_width(avail)
+        ctrl_w = _render_inline_label(self.label, self.tooltip)
+        imgui.set_next_item_width(ctrl_w)
         if self.is_int:
             c, nv = imgui.input_int("##v", int(round(self._val)), int(self.step), int(self.step * 10))
             if c:
@@ -281,10 +302,8 @@ class Select(InputWidget):
     def render(self) -> bool:
         changed = False
         imgui.push_id(f"sel_{self.key}")
-        imgui.text(self.label)
-        if self.tooltip and imgui.is_item_hovered():
-            kit_tooltip(self.tooltip)
-        imgui.set_next_item_width(-1.0)
+        ctrl_w = _render_inline_label(self.label, self.tooltip)
+        imgui.set_next_item_width(ctrl_w)
         preview = self.options[self._idx] if self.options else ""
         if imgui.begin_combo("##cmb", preview):
             for i, opt in enumerate(self.options):
@@ -321,10 +340,8 @@ class TextInput(InputWidget):
 
     def render(self) -> bool:
         imgui.push_id(f"txt_{self.key}")
-        imgui.text(self.label)
-        if self.tooltip and imgui.is_item_hovered():
-            kit_tooltip(self.tooltip)
-        imgui.set_next_item_width(-1.0)
+        ctrl_w = _render_inline_label(self.label, self.tooltip)
+        imgui.set_next_item_width(ctrl_w)
         c, nv = imgui.input_text_with_hint("##in", self.hint, self._val)
         if c:
             self._val = nv
@@ -2021,15 +2038,30 @@ class ModelPicker(InputWidget):
             cur = get_registry().get(self._val) if self._val else None
             ok = bool(cur is not None and cur.exists)
 
-            imgui.text(self.label)
-            imgui.same_line()
-            if ok:
-                imgui.text_colored(th.green, "[已就绪]")
+            status_tip = "已就绪" if ok else f"未下载: 请到「模型探索 (HF)」下载 {self._val or ''}"
+            badge_prefix = "● " if ok else "○ "
+            avail = max(120.0, imgui.get_content_region_avail().x)
+            if avail < 260.0:
+                imgui.text_colored(th.green if ok else th.amber, badge_prefix)
+                imgui.same_line(0.0, 2.0)
+                imgui.text(self.label)
+                ctrl_w = -1.0
             else:
-                imgui.text_colored(th.amber, f"[未下载: 请到「模型探索 (HF)」下载 {self._val or ''}]")
+                label_w = max(110.0, min(230.0, avail * 0.36))
+                start_x = imgui.get_cursor_pos_x()
+                imgui.align_text_to_frame_padding()
+                imgui.text_colored(th.green if ok else th.amber, badge_prefix)
+                imgui.same_line(0.0, 2.0)
+                shown = trim_label(self.label, label_w - 22.0)
+                imgui.text(shown)
+                if imgui.is_item_hovered():
+                    kit_tooltip(f"{self.label}\n状态: {status_tip}")
+                imgui.same_line()
+                imgui.set_cursor_pos_x(start_x + label_w)
+                ctrl_w = max(100.0, avail - label_w)
 
-            preview = f"{cur.name} ({cur.key})" if ok and cur is not None else (f"未找到 ({self._val})" if self._val else "（请选择本地模型）")
-            imgui.set_next_item_width(-1.0)
+            preview = f"{cur.name} ({cur.key})" if ok and cur is not None else (f"未下载 ({self._val})" if self._val else "（请选择本地模型）")
+            imgui.set_next_item_width(ctrl_w)
             if imgui.begin_combo("##mp_cmb", preview):
                 for m in models:
                     if not m.exists:

@@ -44,6 +44,7 @@ _TASKS = [
     ("image-segmentation", "图像分割/抠图"),
     ("depth-estimation", "深度估计"),
     ("automatic-speech-recognition", "语音识别 (ASR)"),
+    ("text-to-speech", "文字转语音 (TTS)"),
     ("feature-extraction", "文本向量 (Embedding)"),
     ("text-classification", "文本分类"),
 ]
@@ -204,7 +205,7 @@ class HubTab:
         cats = [
             ("全部", None),
             ("画质修复 / 超分", {"super-resolution", "restoration", "face-restoration"}),
-            ("语音 / 多人会议", {"audio", "diarization", "asr", "whisper"}),
+            ("语音 / 会议 / 配音", {"audio", "diarization", "asr", "whisper", "tts", "voice-cloning"}),
             ("视觉检测 / 抠图 / 深度", {"vision", "classification", "matting", "detection", "depth"}),
             ("文本向量", {"nlp", "embedding"}),
         ]

@@ -548,6 +548,20 @@ class AudioOutput(OutputWidget):
         super().clear()
         self._samples = None
 
+    def _save_wav(self, path: str) -> None:
+        if not path or self._samples is None or len(self._samples) == 0:
+            return
+        import wave
+        if not path.lower().endswith(".wav"):
+            path = path + ".wav"
+        pcm = np.clip(self._samples, -1.0, 1.0)
+        pcm16 = (pcm * 32767.0).astype(np.int16)
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(max(8000, int(self._sr)))
+            wf.writeframes(pcm16.tobytes())
+
     def render(self) -> None:
         imgui.push_id(f"aud_out_{self.key}")
         th = current_theme()
@@ -572,6 +586,27 @@ class AudioOutput(OutputWidget):
                     sd.stop()
                 except Exception:
                     pass
+            imgui.same_line()
+            if imgui.small_button("保存 WAV"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file(
+                        "保存音频为 WAV",
+                        filters=["WAV 音频", "*.wav"],
+                        callback=self._save_wav,
+                    )
+            # Compact waveform preview
+            step = max(1, len(self._samples) // 360)
+            wave_ds = np.ascontiguousarray(self._samples[::step], dtype=np.float32)
+            imgui.plot_lines(
+                "##aud_wave",
+                wave_ds,
+                values_offset=0,
+                overlay_text=f"{dur:.2f}s",
+                scale_min=-1.0,
+                scale_max=1.0,
+                graph_size=imgui.ImVec2(-1.0, 96.0),
+            )
         else:
             imgui.text_colored(th.text_muted, "暂无音频输出")
         imgui.pop_id()

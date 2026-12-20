@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tarfile
 import threading
 import time
+import urllib.parse
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -71,8 +75,35 @@ class DownloadTask:
     registered_entry: ModelEntry | None = None
 
 
-# Classic lightweight ONNX models hosted directly on Hugging Face for one-click testing
+# Classic lightweight ONNX models hosted directly on Hugging Face / GitHub Releases for one-click testing
 CURATED_MODELS: list[CuratedModel] = [
+    CuratedModel(
+        key="zipvoice_zh_en",
+        name="ZipVoice Distill 中/英零样本声音克隆 (TTS)",
+        repo_id="k2-fsa/sherpa-onnx",
+        task="text-to-speech",
+        files=[
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2",
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos_24khz.onnx",
+        ],
+        primary_file="decoder.int8.onnx",
+        size_hint="~156 MB",
+        description="高质量中/英双语零样本声音克隆模型！只需 3~10 秒参考人声即可模仿该人的音色说出任意中文或英文（已含 Vocos 24kHz 声码器，支持自动识别参考文本）。",
+        tags=["audio", "tts", "voice-cloning", "chinese", "english"],
+    ),
+    CuratedModel(
+        key="kokoro_v1_1",
+        name="Kokoro-82M Multi-Lang v1.1 多语种多音色朗读 (TTS)",
+        repo_id="csukuangfj/kokoro-multi-lang-v1_1",
+        task="text-to-speech",
+        files=[
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2",
+        ],
+        primary_file="model.onnx",
+        size_hint="~348 MB",
+        description="高自然度 82M 轻量多语种文字转语音模型，内置 103 种中/英男女声预设音色，无需参考音频即可直接朗读。",
+        tags=["audio", "tts", "chinese", "english"],
+    ),
     CuratedModel(
         key="pyannote_seg_3",
         name="Pyannote 3.0 说话人切分 (多人会议必装 1/3)",
@@ -430,9 +461,10 @@ class HuggingFaceHub:
         task.status = "downloading"
         os.makedirs(task.dest_dir, exist_ok=True)
         try:
-            # Also save README.md if not already included so AI prompt has rich context
+            # Also save README.md if downloading from Hugging Face (not pure direct HTTP URLs)
             all_files = list(task.files)
-            if not any(f.lower() == "readme.md" for f in all_files):
+            has_direct_only = all(f.startswith(("http://", "https://")) for f in all_files)
+            if not has_direct_only and not any(f.lower() == "readme.md" for f in all_files):
                 all_files.append("README.md")
 
             total_files = max(1, len(all_files))
@@ -440,19 +472,26 @@ class HuggingFaceHub:
                 if task.cancel_requested:
                     task.status = "cancelled"
                     return
-                task.current_file = rel
-                out_path = Path(task.dest_dir) / rel
+                is_direct = rel.startswith(("http://", "https://"))
+                if is_direct:
+                    url = rel
+                    local_rel = os.path.basename(urllib.parse.urlparse(rel).path) or f"file_{idx}"
+                else:
+                    url = f"{self.base_url}/{task.repo_id}/resolve/main/{rel}"
+                    local_rel = rel
+
+                task.current_file = local_rel
+                out_path = Path(task.dest_dir) / local_rel
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 part_path = Path(str(out_path) + ".part")
 
-                url = f"{self.base_url}/{task.repo_id}/resolve/main/{rel}"
                 existing_size = part_path.stat().st_size if part_path.is_file() else 0
                 headers = {"Range": f"bytes={existing_size}-"} if existing_size > 0 else {}
 
                 try:
                     with self._client() as cli:
                         with cli.stream("GET", url, headers=headers) as resp:
-                            if resp.status_code == 404 and rel.lower() == "readme.md":
+                            if resp.status_code == 404 and local_rel.lower() == "readme.md":
                                 continue
                             if resp.status_code == 416 and existing_size > 0:
                                 part_path.replace(out_path)
@@ -477,31 +516,49 @@ class HuggingFaceHub:
                                     elapsed = max(0.05, time.perf_counter() - t0)
                                     task.speed_mbps = ((done - (existing_size if is_resume else 0)) / (1024 * 1024)) / elapsed
                                     file_frac = (done / file_total) if file_total > 0 else 0.5
-                                    task.progress = min(0.99, (idx + file_frac) / total_files)
+                                    task.progress = min(0.95, (idx + file_frac) / total_files)
                     part_path.replace(out_path)
                 except httpx.HTTPStatusError:
-                    if rel.lower() == "readme.md":
+                    if local_rel.lower() == "readme.md":
                         continue
                     raise
+
+                # Auto-extract .tar.bz2 / .tar.gz / .tgz / .zip bundles in-place
+                low_name = out_path.name.lower()
+                if low_name.endswith((".tar.bz2", ".tar.gz", ".tgz", ".tar", ".zip")):
+                    task.current_file = f"正在解压 {out_path.name}..."
+                    self._extract_archive(out_path, Path(task.dest_dir))
+                    try:
+                        out_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
             # Register primary ONNX file
             primary = task.primary_file
             if not primary:
                 primary = next((f for f in task.files if f.lower().endswith(".onnx")), "")
-            if primary:
-                full_onnx = str(Path(task.dest_dir) / primary)
-                if os.path.isfile(full_onnx):
-                    entry = get_registry().register(
-                        full_onnx,
-                        key=task.model_key,
-                        name=task.model_name,
-                        source="huggingface",
-                        repo_id=task.repo_id,
-                        task=task.task_tag,
-                        description=task.description,
-                        tags=["huggingface", task.task_tag] if task.task_tag else ["huggingface"],
-                    )
-                    task.registered_entry = entry
+            full_onnx = str(Path(task.dest_dir) / primary) if primary else ""
+            if not full_onnx or not os.path.isfile(full_onnx):
+                # Fallback: locate primary basename or any .onnx inside extracted dest_dir
+                candidates = sorted(Path(task.dest_dir).rglob("*.onnx"))
+                if candidates:
+                    base_want = os.path.basename(primary).lower() if primary else ""
+                    picked = next((c for c in candidates if c.name.lower() == base_want), None)
+                    if picked is None:
+                        picked = next((c for c in candidates if "vocos" not in c.name.lower()), candidates[0])
+                    full_onnx = str(picked)
+            if full_onnx and os.path.isfile(full_onnx):
+                entry = get_registry().register(
+                    full_onnx,
+                    key=task.model_key,
+                    name=task.model_name,
+                    source="huggingface",
+                    repo_id=task.repo_id,
+                    task=task.task_tag,
+                    description=task.description,
+                    tags=["huggingface", task.task_tag] if task.task_tag else ["huggingface"],
+                )
+                task.registered_entry = entry
 
             task.progress = 1.0
             task.status = "done"
@@ -511,3 +568,47 @@ class HuggingFaceHub:
         finally:
             if on_done is not None:
                 on_done(task)
+
+    @staticmethod
+    def _extract_archive(archive_path: Path, dest_dir: Path) -> None:
+        """Extract tar/zip archive into dest_dir, stripping a single common top-level folder if present."""
+        low = archive_path.name.lower()
+        dest_resolved = dest_dir.resolve()
+        if low.endswith(".zip"):
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                names = [n for n in zf.namelist() if n and not n.startswith("__MACOSX")]
+                roots = {n.split("/", 1)[0] for n in names if "/" in n}
+                strip_root = next(iter(roots)) + "/" if len(roots) == 1 else ""
+                for info in zf.infolist():
+                    name = info.filename
+                    if not name or name.startswith("__MACOSX"):
+                        continue
+                    rel = name[len(strip_root):] if (strip_root and name.startswith(strip_root)) else name
+                    if not rel or rel.endswith("/"):
+                        continue
+                    target = (dest_dir / rel).resolve()
+                    if not str(target).startswith(str(dest_resolved)):
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+        else:
+            with tarfile.open(archive_path, "r:*") as tf:
+                members = [m for m in tf.getmembers() if m.name and not m.name.startswith("._")]
+                roots = {m.name.lstrip("./").split("/", 1)[0] for m in members if "/" in m.name.lstrip("./")}
+                strip_root = next(iter(roots)) + "/" if len(roots) == 1 else ""
+                for m in members:
+                    if not m.isfile():
+                        continue
+                    clean = m.name.lstrip("./")
+                    rel = clean[len(strip_root):] if (strip_root and clean.startswith(strip_root)) else clean
+                    if not rel:
+                        continue
+                    target = (dest_dir / rel).resolve()
+                    if not str(target).startswith(str(dest_resolved)):
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    src = tf.extractfile(m)
+                    if src is not None:
+                        with src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)

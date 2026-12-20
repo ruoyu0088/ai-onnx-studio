@@ -20,11 +20,23 @@ from ui_sdk import (
 
 
 def _read_rgb(path: str) -> np.ndarray | None:
-    data = np.fromfile(path, dtype=np.uint8)
-    bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
-    if bgr is None:
+    try:
+        if not path or not os.path.isfile(path) or os.path.getsize(path) == 0:
+            return None
+        data = np.fromfile(path, dtype=np.uint8)
+        if data.size == 0:
+            return None
+        bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        if bgr is not None:
+            return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    except Exception:
+        pass
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return np.array(im.convert("RGB"), dtype=np.uint8)
+    except Exception:
         return None
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
 def _save_rgb(path: str, rgb: np.ndarray) -> None:
@@ -80,7 +92,8 @@ class MultiImageWatermarkRemoveUI(ModelUI):
             bgs.append(bg)
         med_res = np.median(np.stack(raw_res, axis=0), axis=0)
         # Detect whether watermark is predominantly bright (W=255) or dark (W=0)
-        wm_color = 255.0 if float(np.mean(med_res[np.abs(med_res) > 3.0])) >= 0.0 else 0.0
+        strong = med_res[np.abs(med_res) > 3.0]
+        wm_color = 255.0 if (strong.size == 0 or float(np.mean(strong)) >= 0.0) else 0.0
 
         alphas = []
         for res, bg in zip(raw_res, bgs):
@@ -129,9 +142,12 @@ class MultiImageWatermarkRemoveUI(ModelUI):
 
         target_rgb = inputs.get("target_image")
         if target_rgb is None:
-            target_rgb = _read_rgb(files[0])
+            for fp in files:
+                target_rgb = _read_rgb(fp)
+                if target_rgb is not None:
+                    break
         if target_rgb is None:
-            raise RuntimeError("无法读取目标图片")
+            raise RuntimeError("文件夹内没有可解码的有效图片")
         th, tw = target_rgb.shape[:2]
 
         max_samples = max(2, int(inputs["max_samples"]))

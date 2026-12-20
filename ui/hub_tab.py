@@ -54,6 +54,7 @@ class HubTab:
         self.hub = HuggingFaceHub()
         self._search_input = SearchInput("##hf_search", hint="搜索 Hugging Face ONNX 模型（如 yolo, rmbg, depth, whisper, bge）...", on_submit=lambda _: self._do_search())
         self._task_idx = 0
+        self._curated_cat = 0  # 0=全部, 1=画质修复/超分, 2=语音/会议, 3=视觉检测/抠图/分类, 4=文本向量
         self._searching = False
         self._search_err = ""
         self._hits: list[HFModelHit] = []
@@ -197,32 +198,53 @@ class HubTab:
 
     def _render_curated(self) -> None:
         th = current_theme()
-        imgui.text_colored(th.text_muted, f"当前下载源: {self.hub.base_url}（如遇网络较慢可在右上角切换国内镜像 hf-mirror）")
-        imgui.spacing()
+        imgui.text_colored(th.text_muted, f"当前下载源: {self.hub.base_url}  |  共 {len(CURATED_MODELS)} 个精选模型（可滚动浏览或按分类筛选）")
 
-        for cm in CURATED_MODELS:
-            with Card(f"##cur_{cm.key}", f"{cm.name}  ({cm.size_hint})"):
-                imgui.text_colored(th.text_muted, f"仓库: {cm.repo_id}  |  任务: {cm.task}")
-                imgui.text_wrapped(cm.description)
-                imgui.spacing()
-                with accent_button(th):
-                    if imgui.button(f"一键下载##dl_{cm.key}"):
-                        self.hub.start_download(
-                            cm.repo_id,
-                            cm.files,
-                            primary_file=cm.primary_file,
-                            model_key=cm.key,
-                            model_name=cm.name,
-                            task_tag=cm.task,
-                            description=cm.description,
-                            on_done=self._on_download_done,
-                        )
-                        self._sub_tabs.select("downloads")
-                        self.app.toast(f"开始下载「{cm.name}」", "info")
+        cats = [
+            ("全部", None),
+            ("画质修复 / 超分", {"super-resolution", "restoration", "face-restoration"}),
+            ("语音 / 多人会议", {"audio", "diarization", "asr", "whisper"}),
+            ("视觉检测 / 抠图 / 深度", {"vision", "classification", "matting", "detection", "depth"}),
+            ("文本向量", {"nlp", "embedding"}),
+        ]
+        for idx, (cname, _tagset) in enumerate(cats):
+            if idx > 0:
                 imgui.same_line()
-                if imgui.button(f"查看仓库文件##ins_{cm.key}"):
-                    self._sub_tabs.select("search")
-                    self._on_select_hit([HFModelHit(repo_id=cm.repo_id, pipeline_tag=cm.task)])
+            if imgui.radio_button(f"{cname}##ccat_{idx}", self._curated_cat == idx):
+                self._curated_cat = idx
+
+        imgui.spacing()
+        tag_filter = cats[self._curated_cat][1]
+        filtered = [
+            cm for cm in CURATED_MODELS
+            if tag_filter is None or bool(set(cm.tags) & tag_filter)
+        ]
+
+        if imgui.begin_child("##curated_scroll", imgui.ImVec2(0.0, 0.0), imgui.ChildFlags_.none):
+            for cm in filtered:
+                with Card(f"##cur_{cm.key}", f"{cm.name}  ({cm.size_hint})"):
+                    imgui.text_colored(th.text_muted, f"仓库: {cm.repo_id}  |  任务: {cm.task}")
+                    imgui.text_wrapped(cm.description)
+                    imgui.spacing()
+                    with accent_button(th):
+                        if imgui.button(f"一键下载##dl_{cm.key}"):
+                            self.hub.start_download(
+                                cm.repo_id,
+                                cm.files,
+                                primary_file=cm.primary_file,
+                                model_key=cm.key,
+                                model_name=cm.name,
+                                task_tag=cm.task,
+                                description=cm.description,
+                                on_done=self._on_download_done,
+                            )
+                            self._sub_tabs.select("downloads")
+                            self.app.toast(f"开始下载「{cm.name}」", "info")
+                    imgui.same_line()
+                    if imgui.button(f"查看仓库文件##ins_{cm.key}"):
+                        self._sub_tabs.select("search")
+                        self._on_select_hit([HFModelHit(repo_id=cm.repo_id, pipeline_tag=cm.task)])
+        imgui.end_child()
 
     def _render_search_page(self) -> None:
         if self._search_err:
@@ -288,21 +310,23 @@ class HubTab:
             imgui.text_colored(th.text_muted, "当前没有下载任务。你可以在「精选测试模型」或「在线搜索」中发起下载。")
             return
 
-        for t in tasks:
-            tone = {"done": "ok", "error": "err", "downloading": "info", "cancelled": "warn"}.get(t.status, "muted")
-            with Card(f"##dl_card_{t.id}", f"{t.model_name} ({t.repo_id})"):
-                StatusBadge(t.status.upper(), tone=tone).render()  # type: ignore[arg-type]
-                if t.current_file and t.status == "downloading":
-                    imgui.same_line()
-                    imgui.text_colored(th.text_muted, f"{t.current_file}  |  {t.speed_mbps:.2f} MB/s")
-                imgui.progress_bar(float(t.progress), imgui.ImVec2(-1.0, 18.0), f"{t.progress * 100:.0f}%")
-                if t.error:
-                    imgui.text_colored(th.red, t.error)
-                if t.status == "downloading":
-                    with danger_button(th):
-                        if imgui.small_button(f"取消下载##can_{t.id}"):
-                            t.cancel_requested = True
-                elif t.status == "done" and t.registered_entry is not None:
-                    with teal_button(th):
-                        if imgui.small_button(f"立即加载到游乐场##load_{t.id}"):
-                            self.app.open_model_in_playground(t.registered_entry)
+        if imgui.begin_child("##downloads_scroll", imgui.ImVec2(0.0, 0.0), imgui.ChildFlags_.none):
+            for t in tasks:
+                tone = {"done": "ok", "error": "err", "downloading": "info", "cancelled": "warn"}.get(t.status, "muted")
+                with Card(f"##dl_card_{t.id}", f"{t.model_name} ({t.repo_id})"):
+                    StatusBadge(t.status.upper(), tone=tone).render()  # type: ignore[arg-type]
+                    if t.current_file and t.status == "downloading":
+                        imgui.same_line()
+                        imgui.text_colored(th.text_muted, f"{t.current_file}  |  {t.speed_mbps:.2f} MB/s")
+                    imgui.progress_bar(float(t.progress), imgui.ImVec2(-1.0, 18.0), f"{t.progress * 100:.0f}%")
+                    if t.error:
+                        imgui.text_colored(th.red, t.error)
+                    if t.status == "downloading":
+                        with danger_button(th):
+                            if imgui.small_button(f"取消下载##can_{t.id}"):
+                                t.cancel_requested = True
+                    elif t.status == "done" and t.registered_entry is not None:
+                        with teal_button(th):
+                            if imgui.small_button(f"立即加载到游乐场##load_{t.id}"):
+                                self.app.open_model_in_playground(t.registered_entry)
+        imgui.end_child()

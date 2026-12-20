@@ -19,3 +19,6 @@ jieba>=0.42.1
 pypinyin>=0.51.0
 tokenizers>=0.20.0
 pykakasi>=2.3.0
+
+# Crisp local SVG rasterization for Image-to-SVG models
+resvg-py>=0.2.0

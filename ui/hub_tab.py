@@ -206,7 +206,7 @@ class HubTab:
             ("全部", None),
             ("画质修复 / 超分", {"super-resolution", "restoration", "face-restoration"}),
             ("语音 / 会议 / 配音", {"audio", "diarization", "asr", "whisper", "tts", "voice-cloning"}),
-            ("视觉检测 / 抠图 / 深度", {"vision", "classification", "matting", "detection", "depth"}),
+            ("视觉检测 / 抠图 / 矢量", {"vision", "classification", "matting", "detection", "depth", "svg", "vector"}),
             ("文本向量", {"nlp", "embedding"}),
         ]
         for idx, (cname, _tagset) in enumerate(cats):

@@ -480,6 +480,68 @@ class TextOutput(OutputWidget):
         imgui.pop_id()
 
 
+class SvgOutput(OutputWidget):
+    """SVG code viewer with one-click Copy SVG and Save .svg file export."""
+
+    def __init__(self, key: str, label: str = "SVG 矢量源码", *, height: float = 160.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._svg: str = ""
+        self._status: str = ""
+
+    def set_data(self, data: Any) -> None:
+        self._svg = "" if data is None else str(data)
+        self._has_data = bool(self._svg.strip())
+        self._status = f"{len(self._svg):,} 字符" if self._has_data else ""
+
+    def clear(self) -> None:
+        super().clear()
+        self._svg = ""
+        self._status = ""
+
+    def _save_svg(self, path: str) -> None:
+        if not path or not self._svg:
+            return
+        if not path.lower().endswith(".svg"):
+            path = path + ".svg"
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self._svg)
+            self._status = f"已保存 {os.path.basename(path)}"
+        except Exception as exc:
+            self._status = f"保存失败: {exc}"
+
+    def render(self) -> None:
+        imgui.push_id(f"svg_out_{self.key}")
+        th = current_theme()
+        imgui.text(self.label)
+        if self._status:
+            imgui.same_line()
+            imgui.text_colored(th.text_muted, self._status)
+        if self._svg:
+            imgui.same_line()
+            with success_button(th):
+                if imgui.small_button("保存 SVG"):
+                    dialogs = current_dialogs()
+                    if dialogs is not None:
+                        dialogs.save_file(
+                            "保存 SVG 矢量图",
+                            filters=["SVG 矢量图", "*.svg"],
+                            callback=self._save_svg,
+                        )
+            imgui.same_line()
+            if imgui.small_button("复制 SVG 代码"):
+                copy_text(self._svg)
+                self._status = "已复制 SVG 代码"
+        imgui.input_text_multiline(
+            "##svg_ro",
+            self._svg,
+            imgui.ImVec2(-1.0, self.height),
+            imgui.InputTextFlags_.read_only,
+        )
+        imgui.pop_id()
+
+
 class SubtitleOutput(OutputWidget):
     """Timestamped ASR subtitle list with Copy Text / Copy SRT."""
 

@@ -140,6 +140,17 @@ CURATED_MODELS: list[CuratedModel] = [
         tags=["audio", "asr", "chinese", "japanese"],
     ),
     CuratedModel(
+        key="lama_inpaint",
+        name="LaMa 图像修复 / 去水印 / 去杂物 (ONNX)",
+        repo_id="Carve/LaMa-ONNX",
+        task="image-to-image",
+        files=["lama_fp32.onnx"],
+        primary_file="lama_fp32.onnx",
+        size_hint="~198 MB",
+        description="大面积上下文图像修复模型，配合画笔涂抹或自动半透明水印 Mask 提取，可去除水印、文字、日期戳与照片杂物。",
+        tags=["vision", "restoration", "inpainting"],
+    ),
+    CuratedModel(
         key="swin2sr_realworld_x4",
         name="Swin2SR 真实画质修复 + 4x 放大 (推荐)",
         repo_id="Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr",

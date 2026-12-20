@@ -837,6 +837,215 @@ class ImagePointInput(InputWidget):
         self._canvas.destroy()
 
 
+class ImageMaskPaintInput(InputWidget):
+    """Interactive image + brush-painted binary mask (0/255) with zoom/pan, popout modal, Undo, and auto watermark mask."""
+
+    def __init__(self, key: str, label: str = "输入图片与修复遮罩", *, preview_height: float = 380.0) -> None:
+        super().__init__(key, label)
+        self._img_in = ImageInput(f"{key}_img", label=label, preview_height=1.0)
+        self.preview_height = preview_height
+        self._mask: np.ndarray | None = None  # uint8 (H, W) 0 or 255
+        self._undo_stack: list[np.ndarray] = []
+        self._brush = SteppedSlider(f"{key}_br", "画笔半径 (px)", min_val=3, max_val=120, default=22, step=3, is_int=True)
+        self._auto_sens = SteppedSlider(f"{key}_sens", "自动提取半透明水印灵敏度", min_val=5, max_val=80, default=22, step=2, is_int=True)
+        self._painting = False
+        self._last_pt: tuple[int, int] | None = None
+        self._mask_changed_frame = False
+        self._canvas = InteractiveImageCanvas(
+            f"##mask_paint_{key}",
+            title=f"大图精确涂抹遮罩 - {self.label}",
+            placeholder="请先选择图片（左键涂抹红区 / Shift+左键擦除 / 右键平移 / 大图弹窗）",
+        )
+
+    def get_value(self) -> dict[str, Any]:
+        return {"image": self._img_in.get_value(), "mask": self._mask}
+
+    def set_value(self, value: Any) -> None:
+        if isinstance(value, dict):
+            if "image" in value:
+                self._img_in.set_value(value["image"])
+                self._reset_mask()
+            if "mask" in value and value["mask"] is not None:
+                self._mask = (np.asarray(value["mask"]) > 127).astype(np.uint8) * 255
+                self._refresh_composite()
+        elif isinstance(value, (str, np.ndarray)):
+            self._img_in.set_value(value)
+            self._reset_mask()
+
+    def _reset_mask(self) -> None:
+        rgb = self._img_in.get_value()
+        self._undo_stack.clear()
+        if rgb is None:
+            self._mask = None
+            self._canvas.clear()
+        else:
+            self._mask = np.zeros(rgb.shape[:2], dtype=np.uint8)
+            self._refresh_composite()
+            self._canvas.reset_view()
+
+    def _push_undo(self) -> None:
+        if self._mask is not None:
+            self._undo_stack.append(self._mask.copy())
+            if len(self._undo_stack) > 15:
+                self._undo_stack.pop(0)
+
+    def _refresh_composite(self) -> None:
+        rgb = self._img_in.get_value()
+        if rgb is None:
+            self._canvas.clear()
+            return
+        if self._mask is None or self._mask.shape[:2] != rgb.shape[:2]:
+            self._mask = np.zeros(rgb.shape[:2], dtype=np.uint8)
+        comp = rgb.copy()
+        sel = self._mask > 127
+        if np.any(sel):
+            # Tint masked region with translucent bright red so user sees underlying watermark clearly
+            comp[sel] = (comp[sel].astype(np.float32) * 0.45 + np.array([245.0, 50.0, 65.0]) * 0.55).astype(np.uint8)
+        self._canvas.set_array(_rgb_to_rgba(comp))
+
+    def auto_extract_watermark_mask(self, *, dark_mode: bool = False) -> None:
+        """Heuristic local morphological top-hat / black-hat detector for tiled semi-transparent watermarks."""
+        rgb = self._img_in.get_value()
+        if rgb is None:
+            return
+        self._push_undo()
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        # Morphological top-hat (light watermark) or black-hat (dark watermark) isolates thin text/logo strokes
+        ksize = max(11, int(round(min(rgb.shape[:2]) * 0.025)) | 1)
+        ksize = min(35, ksize)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+        op = cv2.MORPH_BLACKHAT if dark_mode else cv2.MORPH_TOPHAT
+        resp = cv2.morphologyEx(gray, op, kernel)
+        thresh = int(self._auto_sens.get_value())
+        mask = (resp >= thresh).astype(np.uint8) * 255
+        # Remove tiny 1-2px noise, then slightly dilate so edges of semi-transparent strokes are covered
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        mask = cv2.dilate(mask, np.ones((5, 5), np.uint8), iterations=1)
+        self._mask = mask
+        self._refresh_composite()
+        self._mask_changed_frame = True
+
+    def _draw_paint_overlay(self, dl: Any, ox: float, oy: float, dw: float, dh: float, hovered: bool) -> None:
+        rgb = self._img_in.get_value()
+        if rgb is None or self._mask is None:
+            return
+        ih, iw = rgb.shape[:2]
+        mp = imgui.get_mouse_pos()
+        radius_px = int(self._brush.get_value())
+        radius_scr = max(2.0, radius_px * (dw / max(1.0, float(iw))))
+        erasing = bool(imgui.get_io().key_shift)
+
+        if hovered:
+            th = current_theme()
+            col = u32(th.cyan if erasing else th.red)
+            dl.add_circle(mp, radius_scr, col, 24, 1.8)
+
+        if hovered and imgui.is_mouse_clicked(imgui.MouseButton_.left):
+            self._push_undo()
+            self._painting = True
+            self._last_pt = None
+
+        if self._painting:
+            if imgui.is_mouse_down(imgui.MouseButton_.left):
+                nx = (mp.x - ox) / max(1.0, dw)
+                ny = (mp.y - oy) / max(1.0, dh)
+                px = int(round(nx * iw))
+                py = int(round(ny * ih))
+                val = 0 if erasing else 255
+                if self._last_pt is not None:
+                    cv2.line(self._mask, self._last_pt, (px, py), val, max(1, radius_px * 2))
+                else:
+                    cv2.circle(self._mask, (px, py), radius_px, val, -1)
+                self._last_pt = (px, py)
+                self._refresh_composite()
+                self._mask_changed_frame = True
+            else:
+                self._painting = False
+                self._last_pt = None
+
+    def _render_popout_footer(self) -> None:
+        self._brush.render()
+        if imgui.small_button("自动提取浅色水印 Mask"):
+            self.auto_extract_watermark_mask(dark_mode=False)
+        imgui.same_line()
+        if imgui.small_button("自动提取深色水印 Mask"):
+            self.auto_extract_watermark_mask(dark_mode=True)
+        imgui.same_line()
+        if imgui.small_button("撤销") and self._undo_stack:
+            self._mask = self._undo_stack.pop()
+            self._refresh_composite()
+        imgui.same_line()
+        if imgui.small_button("清空遮罩") and self._mask is not None:
+            self._push_undo()
+            self._mask.fill(0)
+            self._refresh_composite()
+
+    def render(self) -> bool:
+        self._mask_changed_frame = False
+        changed = False
+        th = current_theme()
+        imgui.push_id(f"img_mp_{self.key}")
+        try:
+            imgui.text(self.label)
+            if imgui.button("选择图片"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.open_file(
+                        "选择图片",
+                        filters=["Images", "*.png *.jpg *.jpeg *.bmp *.webp", "All Files", "*"],
+                        callback=lambda p: self.set_value(p) if p else None,
+                    )
+            imgui.same_line()
+            if imgui.button("粘贴剪贴板"):
+                if self._img_in.paste_from_clipboard():
+                    self._reset_mask()
+                    changed = True
+            if self._mask is not None:
+                imgui.same_line()
+                if imgui.button("撤销") and self._undo_stack:
+                    self._mask = self._undo_stack.pop()
+                    self._refresh_composite()
+                    changed = True
+                imgui.same_line()
+                if imgui.button("清空遮罩"):
+                    self._push_undo()
+                    self._mask.fill(0)
+                    self._refresh_composite()
+                    changed = True
+
+            if self._mask is not None:
+                with accent_button(th):
+                    if imgui.small_button("自动提取浅色半透明水印 Mask"):
+                        self.auto_extract_watermark_mask(dark_mode=False)
+                imgui.same_line()
+                if imgui.small_button("自动提取深色水印 Mask"):
+                    self.auto_extract_watermark_mask(dark_mode=True)
+
+            self._canvas.render_toolbar(hint_text="左键涂抹 / Shift+左键擦除 / 右键平移")
+            self._canvas.render_canvas(
+                width=0.0,
+                height=self.preview_height,
+                allow_left_pan=False,
+                on_overlay=self._draw_paint_overlay,
+            )
+            self._canvas.render_popout_modal(
+                allow_left_pan=False,
+                hint_text="左键涂抹红区 | Shift+左键擦除 | 右键拖动平移 | 滚轮缩放",
+                on_overlay=self._draw_paint_overlay,
+                footer_fn=self._render_popout_footer,
+            )
+
+            changed |= self._brush.render()
+            changed |= self._auto_sens.render()
+        finally:
+            imgui.pop_id()
+        return changed or self._mask_changed_frame
+
+    def dispose(self) -> None:
+        self._img_in.dispose()
+        self._canvas.destroy()
+
+
 class VideoFrameInput(InputWidget):
     """Video or image loader with frame picker, optional video segment range [start, end], and optional target box."""
 

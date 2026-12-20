@@ -230,6 +230,17 @@ class ModelRegistry:
                 is_pipeline=True,
                 required_models=["pyannote_seg_3", "speaker_titanet", "speaker_campplus", "whisper_turbo", "whisper_small", "sensevoice_small", "paraformer_asr"],
             ),
+            ModelEntry(
+                key="multi_image_watermark_remove",
+                name="[管线] 多图统计反推无损去平铺水印",
+                model_path="",
+                source="pipeline",
+                task="watermark-removal",
+                description="读取同网站多张带固定半透明平铺水印的图片，通过像素统计中位数反推水印模板并做线性逆运算无损还原底图，可选联动 LaMa 精修残影。",
+                tags=["pipeline", "vision", "restoration", "watermark"],
+                is_pipeline=True,
+                required_models=["lama_inpaint"],
+            ),
         ]
         changed = False
         for pl in pipelines:

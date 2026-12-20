@@ -176,6 +176,7 @@ SDK_LLM_DOCS = """## `ui_sdk` 声明式 UI 库使用说明
 ### 可用输入组件 (`from ui_sdk import ...`)
 - `ImageInput(key, label="", allow_camera=True)` -> 返回 `np.ndarray` (H, W, 3) uint8 **RGB**，未选图时为 `None`
 - `ImageBoxInput(key, label="")` -> 返回 `{"image": rgb_ndarray | None, "box": (x, y, w, h), "norm_box": (nx, ny, nw, nh)}`
+- `ImageMaskPaintInput(key, label="")` -> 交互式画笔涂抹遮罩（支持缩放/平移/大图弹窗/自动提取浅色半透明水印 Mask），返回 `{"image": rgb_ndarray | None, "mask": uint8_2d_0_or_255 | None}`
 - `ImagePointInput(key, label="")` -> 返回 `{"image": rgb_ndarray | None, "points": [(x, y, label_int), ...]}`（label_int: 1=前景, 0=背景）
 - `VideoFrameInput(key, label="", enable_range=True, enable_box=False, allow_image=True)` -> 支持视频文件选帧/选处理片段、也兼容静态图片，返回 `{"frame": rgb_ndarray | None, "is_video": bool, "frame_idx": int, "start_frame": int, "end_frame": int, "fps": float, "path": str, "total_frames": int, "box": (x,y,w,h), "norm_box": (nx,ny,nw,nh)}`
 - `AudioInput(key, label="", sample_rate=16000)` -> 返回 `{"samples": float32_1d | None, "sample_rate": int, "path": str}`（支持选文件与麦克风录音）

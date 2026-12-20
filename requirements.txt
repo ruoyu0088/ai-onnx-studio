@@ -20,5 +20,6 @@ pypinyin>=0.51.0
 tokenizers>=0.20.0
 pykakasi>=2.3.0
 
-# Crisp local SVG rasterization for Image-to-SVG models
+# Crisp local SVG rasterization & vectorization
 resvg-py>=0.2.0
+vtracer>=0.6.11

@@ -241,6 +241,17 @@ class ModelRegistry:
                 is_pipeline=True,
                 required_models=["lama_inpaint"],
             ),
+            ModelEntry(
+                key="image_to_svg_pipeline",
+                name="[管线] AI 抠图/超分 + VTracer 图像转 SVG 矢量",
+                model_path="",
+                source="pipeline",
+                task="image-to-svg",
+                description="可选联动 RMBG-1.4 自动抠图去背景、Swin2SR 2x 清晰化锐化，再经 Rust 高速 VTracer 引擎将 Logo、插画或真人照片精准转换为彩色/单色贝塞尔 SVG 矢量图。",
+                tags=["pipeline", "vision", "svg", "vector"],
+                is_pipeline=True,
+                required_models=["rmbg_1_4", "swin2sr_classical_x2"],
+            ),
         ]
         changed = False
         for pl in pipelines:

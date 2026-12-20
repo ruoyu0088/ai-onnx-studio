@@ -208,7 +208,12 @@ class AIOnnxStudioApp(DesktopApp):
                 self.playground.load_model(first)
 
     def is_busy(self) -> bool:
-        return self.playground.running or self.hub_tab.is_busy or self.benchmark_tab.is_busy
+        return (
+            self.playground.running
+            or self.playground.is_recording_audio
+            or self.hub_tab.is_busy
+            or self.benchmark_tab.is_busy
+        )
 
     def measure_topbar_left(self) -> float:
         return self.tabs.measure_tabs("pills")

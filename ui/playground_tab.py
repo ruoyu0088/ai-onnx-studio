@@ -177,6 +177,15 @@ class PlaygroundTab:
                     return True
         return False
 
+    @property
+    def is_recording_audio(self) -> bool:
+        if self.model_ui is None:
+            return False
+        for w in self.model_ui.inputs:
+            if getattr(w, "is_recording", False):
+                return True
+        return False
+
     def trigger_run(self) -> None:
         if self.running or self.entry is None or self.spec is None or self.model_ui is None:
             return

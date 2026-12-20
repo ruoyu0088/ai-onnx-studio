@@ -915,19 +915,25 @@ class AudioInput(InputWidget):
         except Exception as exc:
             self._status = f"加载失败: {exc}"
 
+    @property
+    def is_recording(self) -> bool:
+        return self._recording
+
     def _start_recording(self) -> None:
         try:
             import sounddevice as sd
             self._rec_chunks.clear()
             self._rec_start = time.time()
+            self._recording = True
 
             def _cb(indata: np.ndarray, _frames: int, _t: Any, _status: Any) -> None:
+                if not self._recording:
+                    return
                 with self._lock:
                     self._rec_chunks.append(indata[:, 0].copy())
 
             self._stream = sd.InputStream(samplerate=self.sample_rate, channels=1, dtype="float32", callback=_cb)
             self._stream.start()
-            self._recording = True
             self._status = "正在录音..."
         except Exception as exc:
             self._status = f"无法启动麦克风: {exc}"
@@ -981,12 +987,12 @@ class AudioInput(InputWidget):
         imgui.same_line()
         if not self._recording:
             with accent_button(th):
-                if imgui.button("开始录音"):
+                if imgui.button("开始录音###rec_toggle"):
                     self._start_recording()
         else:
             elapsed = time.time() - self._rec_start
             with danger_button(th):
-                if imgui.button(f"停止录音 ({elapsed:.1f}s)"):
+                if imgui.button(f"停止录音 ({elapsed:.1f}s)###rec_toggle"):
                     self._stop_recording()
                     changed = True
         if self._samples is not None and len(self._samples) > 0:

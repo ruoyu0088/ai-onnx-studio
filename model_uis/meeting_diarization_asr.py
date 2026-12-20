@@ -394,6 +394,10 @@ class MeetingDiarizationASRUI(ModelUI):
                             chunk = chunk * (0.85 / cpk)
                     padded = np.concatenate([sil_pad, chunk, sil_pad])
                     st = rec.create_stream()
+                    if hasattr(st, "set_option"):
+                        # Japanese/Chinese UTF-8 BPE needs ~15-24 tokens/sec (sherpa-onnx default 6 truncates Japanese!)
+                        st.set_option("max_tokens_per_second", "24")
+                        st.set_option("max_context_tokens", "448")
                     st.accept_waveform(sr, padded)
                     rec.decode_stream(st)
                     text = (st.result.text or "").strip() or "(无有效语音)"

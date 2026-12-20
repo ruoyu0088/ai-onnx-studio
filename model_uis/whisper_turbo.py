@@ -77,6 +77,9 @@ class WhisperTurboASRUI(ModelUI):
         sil = np.zeros(int(0.15 * sr), dtype=np.float32)
         chunk = np.concatenate([sil, samples.astype(np.float32), sil])
         stream = rec.create_stream()
+        if hasattr(stream, "set_option"):
+            stream.set_option("max_tokens_per_second", "24")
+            stream.set_option("max_context_tokens", "448")
         stream.accept_waveform(sr, chunk)
         rec.decode_stream(stream)
         text = (stream.result.text or "").strip()

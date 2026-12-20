@@ -228,7 +228,7 @@ class ModelRegistry:
                 description="组合 Pyannote 说话人切分 + 3D-Speaker CAM++ 声纹聚类 + SenseVoice/Paraformer 语音识别，支持选择中文或日语输出带说话人标签的会议纪要。",
                 tags=["pipeline", "diarization", "asr", "zh", "ja"],
                 is_pipeline=True,
-                required_models=["pyannote_seg_3", "speaker_campplus", "sensevoice_small", "paraformer_asr"],
+                required_models=["pyannote_seg_3", "speaker_titanet", "speaker_campplus", "whisper_turbo", "whisper_small", "sensevoice_small", "paraformer_asr"],
             ),
         ]
         changed = False

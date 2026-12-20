@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from imgui_bundle import imgui
 from imgui_kit import (
     CommandItem,
@@ -30,12 +32,17 @@ from .playground_tab import PlaygroundTab
 class AIOnnxStudioApp(DesktopApp):
     def __init__(self) -> None:
         cfg = get_config()
+        assets_dir = Path(__file__).resolve().parent.parent / "assets"
+        icon_png = assets_dir / "app_icon.png"
+        icon_ico = assets_dir / "app_icon.ico"
         super().__init__(
             app_id="AIOnnxStudio.Desktop",
             title="AI ONNX Studio",
             window_title="AI ONNX Studio",
             size=(1320, 820),
             min_size=(920, 600),
+            icon_path=str(icon_png) if icon_png.is_file() else "",
+            ico_path=str(icon_ico) if icon_ico.is_file() else "",
             default_theme=cfg.ui.default_theme,
             show_theme_button=True,
             show_font_button=True,

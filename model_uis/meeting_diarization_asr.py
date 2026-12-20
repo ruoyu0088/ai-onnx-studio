@@ -1,4 +1,4 @@
-"""多模型管线：多人会议说话人分离 (Pyannote + 3D-Speaker CAM++) + 中文/日语语音识别 (SenseVoice / Paraformer)."""
+"""多模型管线：多人会议说话人分离 (Pyannote + TitaNet/CAM++) + 日语/中文高精度语音识别 (Whisper / SenseVoice / Paraformer)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import numpy as np
 
 from ui_sdk import (
     AudioInput,
+    Checkbox,
     ModelPicker,
     ModelUI,
     Select,
@@ -32,37 +33,66 @@ def _speaker_label(spk_id: int) -> str:
     return f"说话人 #{spk_id + 1}"
 
 
+def _find_whisper_files(model_path: str) -> tuple[str, str, str]:
+    """Locate (encoder, decoder, tokens) in a sherpa-onnx whisper directory."""
+    d = os.path.dirname(model_path)
+    files = os.listdir(d)
+    enc = model_path if "encoder" in os.path.basename(model_path).lower() else ""
+    dec = ""
+    tok = ""
+    for fn in sorted(files):
+        low = fn.lower()
+        full = os.path.join(d, fn)
+        if not enc and "encoder" in low and low.endswith(".onnx"):
+            enc = full
+        if "decoder" in low and low.endswith(".onnx"):
+            if not dec or "int8" in low:
+                dec = full
+        if "tokens.txt" in low:
+            tok = full
+    if not enc or not dec or not tok:
+        raise FileNotFoundError(f"Whisper 目录缺少 encoder/decoder/tokens 文件: {d}")
+    return enc, dec, tok
+
+
 class MeetingDiarizationASRUI(ModelUI):
-    title = "多人会议说话人分离 + 中文/日语语音识别"
+    title = "多人会议说话人分离 + 日语/中文高精度语音识别"
     description = (
-        "三模型协同管线：① Pyannote 3.0 说话人切分 → ② 3D-Speaker CAM++ 声纹聚类区分说话人 → "
-        "③ 按所选语言（中文或日语）调用 SenseVoice / Paraformer 转写文字并生成会议纪要。"
+        "三模型协同管线：① Pyannote 3.0 说话人切分 → ② NeMo TitaNet (多语种/日语推荐) 或 CAM++ (中文) 声纹聚类 → "
+        "③ 自动前后 Padding + 静音缓冲后，按所选语言调用 Whisper / SenseVoice / Paraformer 高精度转写。"
     )
     needs_ort_session = False
 
     def build_inputs(self):
         return [
-            AudioInput("audio", label="会议录音（支持 .wav/.mp3/.m4a/.mp4 视频提取音频，或麦克风录音）", sample_rate=16000),
+            AudioInput("audio", label="会议录音（支持拖选局部片段、音视频导入或麦克风录音）", sample_rate=16000),
             Select("language", label="识别语言（单选）", options=["中文 (zh)", "日语 (ja)"], default=0),
             Select(
                 "asr_backend",
                 label="语音识别引擎",
                 options=[
-                    "自动选择（日语用 SenseVoice，中文优先 SenseVoice / 回退本地 Paraformer）",
-                    "SenseVoice-Small（支持中文/日语，自动加标点）",
-                    "Paraformer（仅中文，直接复用本地已有模型）",
+                    "自动择优（日语优先 Whisper > SenseVoice；中文优先 Whisper/SenseVoice > Paraformer）",
+                    "Whisper-Large-v3-Turbo（日语/中文最高精度）",
+                    "Whisper-Small（日语/中文轻量高精度）",
+                    "SenseVoice-Small（极速，中/日）",
+                    "Paraformer（仅中文，本地已有）",
                     "仅做说话人分离（跳过语音转文字）",
                 ],
                 default=0,
             ),
-            SteppedSlider("num_speakers", label="参会人数 (0 = 自动估计)", min_val=0, max_val=12, default=0, step=1, is_int=True),
+            SteppedSlider("num_speakers", label="参会人数 (0 = 自动估计；已知人数时建议填准确值)", min_val=0, max_val=12, default=0, step=1, is_int=True),
             SteppedSlider("cluster_thresh", label="声纹聚类阈值（自动人数时生效，越小分得越细）", min_val=0.20, max_val=0.95, default=0.50, step=0.05),
-            SteppedSlider("min_dur_on", label="最短有效发言时长 (秒)", min_val=0.10, max_val=2.00, default=0.30, step=0.10),
+            SteppedSlider("min_dur_on", label="最短有效发言时长 (秒，调高可过滤碎片段)", min_val=0.10, max_val=2.00, default=0.40, step=0.10),
+            SteppedSlider("pad_sec", label="切片前后上下文缓冲 Padding (秒，防吞字)", min_val=0.00, max_val=0.50, default=0.20, step=0.05),
+            SteppedSlider("merge_gap", label="同说话人短停顿合并阈值 (秒)", min_val=0.00, max_val=1.50, default=0.55, step=0.05),
+            Checkbox("norm_audio", label="自动音量归一化（提升轻声发言识别率）", default=True),
             SteppedSlider("threads", label="推理线程数", min_val=1, max_val=16, default=4, step=1, is_int=True),
             ModelPicker("seg_model", label="模型 1：说话人切分 (Pyannote 3.0)", default_key="pyannote_seg_3"),
-            ModelPicker("emb_model", label="模型 2：声纹提取 (3D-Speaker CAM++)", default_key="speaker_campplus"),
-            ModelPicker("sv_model", label="模型 3：SenseVoice-Small (中/日语 ASR)", default_key="sensevoice_small"),
-            ModelPicker("pf_model", label="模型 4：Paraformer (中文 ASR)", default_key="paraformer_asr"),
+            ModelPicker("emb_model", label="模型 2：声纹提取（日语推荐 speaker_titanet / 中文 speaker_campplus）", default_key="speaker_titanet"),
+            ModelPicker("whisper_turbo_model", label="模型 3A：Whisper-Turbo（日语/中文高精度）", default_key="whisper_turbo"),
+            ModelPicker("whisper_small_model", label="模型 3B：Whisper-Small（日语/中文轻量）", default_key="whisper_small"),
+            ModelPicker("sv_model", label="模型 3C：SenseVoice-Small（中/日极速）", default_key="sensevoice_small"),
+            ModelPicker("pf_model", label="模型 3D：Paraformer（中文离线）", default_key="paraformer_asr"),
         ]
 
     def build_outputs(self):
@@ -101,6 +131,25 @@ class MeetingDiarizationASRUI(ModelUI):
         sd = sherpa_onnx.OfflineSpeakerDiarization(cfg)
         ctx.set_cache(ck, sd)
         return sd
+
+    def _get_whisper(self, ctx, model_path: str, lang_code: str, threads: int):
+        import sherpa_onnx
+
+        enc, dec, tok = _find_whisper_files(model_path)
+        ck = f"wh|{enc}|{dec}|{lang_code}|{threads}"
+        rec = ctx.get_cache(ck)
+        if rec is None:
+            rec = sherpa_onnx.OfflineRecognizer.from_whisper(
+                encoder=enc,
+                decoder=dec,
+                tokens=tok,
+                language=lang_code,
+                task="transcribe",
+                num_threads=threads,
+                provider="cpu",
+            )
+            ctx.set_cache(ck, rec)
+        return rec
 
     def _get_sensevoice(self, ctx, model_path: str, lang_code: str, threads: int):
         import sherpa_onnx
@@ -150,16 +199,23 @@ class MeetingDiarizationASRUI(ModelUI):
         aud = inputs["audio"]
         samples = aud.get("samples") if isinstance(aud, dict) else None
         sr = int(aud.get("sample_rate", 16000)) if isinstance(aud, dict) else 16000
+        sel_offset = float(aud.get("selection_start", 0.0)) if isinstance(aud, dict) else 0.0
         if samples is None or len(samples) < 1600:
             raise ValueError("请先导入一段会议音频/视频文件，或录制一段语音")
 
-        # 1. Verify diarization models
+        # 1. Resolve diarization models (with smart fallback between TitaNet and CAM++)
         seg_entry = ctx.get_model(str(inputs["seg_model"]))
         emb_entry = ctx.get_model(str(inputs["emb_model"]))
-        if seg_entry is None or not seg_entry.exists:
-            raise FileNotFoundError("未找到说话人切分模型 (pyannote_seg_3)，请先前往「模型探索 (HF)」一键下载「Pyannote 3.0 说话人切分」")
         if emb_entry is None or not emb_entry.exists:
-            raise FileNotFoundError("未找到声纹提取模型 (speaker_campplus)，请先前往「模型探索 (HF)」一键下载「3D-Speaker CAM++ 声纹提取」")
+            # Fallback to the other speaker embedding model if installed
+            alt_key = "speaker_campplus" if str(inputs["emb_model"]) != "speaker_campplus" else "speaker_titanet"
+            alt = ctx.get_model(alt_key)
+            if alt is not None and alt.exists:
+                emb_entry = alt
+        if seg_entry is None or not seg_entry.exists:
+            raise FileNotFoundError("未找到说话人切分模型 (pyannote_seg_3)，请先前往「模型探索 (HF)」一键下载")
+        if emb_entry is None or not emb_entry.exists:
+            raise FileNotFoundError("未找到声纹提取模型，请先前往「模型探索 (HF)」一键下载「NeMo TitaNet-Small」或「3D-Speaker CAM++」")
 
         lang_str = str(inputs["language"])
         lang_code = "ja" if "ja" in lang_str or "日语" in lang_str else "zh"
@@ -168,66 +224,89 @@ class MeetingDiarizationASRUI(ModelUI):
         num_spk = int(inputs["num_speakers"])
         thresh = float(inputs["cluster_thresh"])
         min_on = float(inputs["min_dur_on"])
+        pad_sec = float(inputs["pad_sec"])
+        merge_gap = float(inputs["merge_gap"])
+        norm_audio = bool(inputs["norm_audio"])
 
-        # 2. Resolve ASR recognizer according to selected language & backend
+        # 2. Resolve ASR recognizer
         rec = None
         if "仅做说话人分离" not in backend_str:
-            sv_entry = ctx.get_model(str(inputs["sv_model"]))
-            pf_entry = ctx.get_model(str(inputs["pf_model"]))
+            wt = ctx.get_model(str(inputs["whisper_turbo_model"]))
+            ws = ctx.get_model(str(inputs["whisper_small_model"]))
+            sv = ctx.get_model(str(inputs["sv_model"]))
+            pf = ctx.get_model(str(inputs["pf_model"]))
 
-            if lang_code == "ja":
-                if "Paraformer" in backend_str and "自动" not in backend_str:
-                    raise ValueError("Paraformer 仅支持中文；识别日语请选择 SenseVoice-Small 或「自动选择」")
-                if sv_entry is None or not sv_entry.exists:
-                    raise FileNotFoundError("识别日语需要 SenseVoice-Small 模型，请先前往「模型探索 (HF)」一键下载「SenseVoice-Small 中/日语语音识别」")
-                rec = self._get_sensevoice(ctx, sv_entry.model_path, "ja", threads)
+            if "Whisper-Large-v3-Turbo" in backend_str:
+                if wt is None or not wt.exists:
+                    raise FileNotFoundError("未找到 Whisper-Turbo 模型，请先前往「模型探索 (HF)」一键下载「Whisper-Large-v3-Turbo」")
+                rec = self._get_whisper(ctx, wt.model_path, lang_code, threads)
+            elif "Whisper-Small" in backend_str:
+                if ws is None or not ws.exists:
+                    raise FileNotFoundError("未找到 Whisper-Small 模型，请先前往「模型探索 (HF)」一键下载「Whisper-Small」")
+                rec = self._get_whisper(ctx, ws.model_path, lang_code, threads)
+            elif "SenseVoice-Small" in backend_str:
+                if sv is None or not sv.exists:
+                    raise FileNotFoundError("未找到 SenseVoice-Small 模型，请先前往「模型探索 (HF)」一键下载")
+                rec = self._get_sensevoice(ctx, sv.model_path, lang_code, threads)
+            elif "Paraformer" in backend_str and "自动" not in backend_str:
+                if lang_code == "ja":
+                    raise ValueError("Paraformer 仅支持中文；识别日语请选择 Whisper 或 SenseVoice")
+                if pf is None or not pf.exists:
+                    raise FileNotFoundError("未找到本地 Paraformer 中文模型")
+                rec = self._get_paraformer(ctx, pf.model_path, threads)
             else:
-                if "Paraformer" in backend_str and "自动" not in backend_str:
-                    if pf_entry is None or not pf_entry.exists:
-                        raise FileNotFoundError("未找到本地 Paraformer 中文模型")
-                    rec = self._get_paraformer(ctx, pf_entry.model_path, threads)
-                elif "SenseVoice" in backend_str and "自动" not in backend_str:
-                    if sv_entry is None or not sv_entry.exists:
-                        raise FileNotFoundError("未找到 SenseVoice-Small 模型，请先前往「模型探索 (HF)」一键下载")
-                    rec = self._get_sensevoice(ctx, sv_entry.model_path, "zh", threads)
-                else:
-                    # Auto for zh: prefer SenseVoice if downloaded, otherwise local Paraformer
-                    if sv_entry is not None and sv_entry.exists:
-                        rec = self._get_sensevoice(ctx, sv_entry.model_path, "zh", threads)
-                    elif pf_entry is not None and pf_entry.exists:
-                        rec = self._get_paraformer(ctx, pf_entry.model_path, threads)
+                # Auto best available for selected language
+                if lang_code == "ja":
+                    if wt is not None and wt.exists:
+                        rec = self._get_whisper(ctx, wt.model_path, "ja", threads)
+                    elif ws is not None and ws.exists:
+                        rec = self._get_whisper(ctx, ws.model_path, "ja", threads)
+                    elif sv is not None and sv.exists:
+                        rec = self._get_sensevoice(ctx, sv.model_path, "ja", threads)
                     else:
-                        raise FileNotFoundError("未找到可用的中文语音识别模型（SenseVoice 或 Paraformer）")
+                        raise FileNotFoundError("识别日语需要 Whisper-Turbo / Whisper-Small 或 SenseVoice-Small，请前往「模型探索 (HF)」下载")
+                else:
+                    if wt is not None and wt.exists:
+                        rec = self._get_whisper(ctx, wt.model_path, "zh", threads)
+                    elif sv is not None and sv.exists:
+                        rec = self._get_sensevoice(ctx, sv.model_path, "zh", threads)
+                    elif ws is not None and ws.exists:
+                        rec = self._get_whisper(ctx, ws.model_path, "zh", threads)
+                    elif pf is not None and pf.exists:
+                        rec = self._get_paraformer(ctx, pf.model_path, threads)
+                    else:
+                        raise FileNotFoundError("未找到可用的中文语音识别模型")
 
         # 3. Run speaker diarization
+        work_samples = samples.astype(np.float32)
+        if norm_audio:
+            pk = float(np.max(np.abs(work_samples)))
+            if 1e-4 < pk < 0.7:
+                work_samples = work_samples * (0.85 / pk)
+
         sd = self._get_diarizer(ctx, seg_entry.model_path, emb_entry.model_path, num_spk, thresh, min_on, threads)
-        raw_segs = list(sd.process(samples.astype(np.float32)).sort_by_start_time())
+        raw_segs = list(sd.process(work_samples).sort_by_start_time())
 
         if not raw_segs:
-            return {
-                "transcript": "(未检测到有效人声片段)",
-                "segments": [],
-                "stats": [],
-            }
+            return {"transcript": "(未检测到有效人声片段)", "segments": [], "stats": []}
 
-        # Merge tiny consecutive pauses (< 0.45s) from the same speaker
+        # Merge short pauses from the same speaker
         merged: list[dict] = []
         for seg in raw_segs:
-            s_t = float(seg.start)
-            e_t = float(seg.end)
-            spk = int(seg.speaker)
-            if merged and merged[-1]["speaker"] == spk and (s_t - merged[-1]["end"]) < 0.45 and (e_t - merged[-1]["start"]) < 18.0:
+            s_t, e_t, spk = float(seg.start), float(seg.end), int(seg.speaker)
+            if merged and merged[-1]["speaker"] == spk and (s_t - merged[-1]["end"]) <= merge_gap and (e_t - merged[-1]["start"]) < 24.0:
                 merged[-1]["end"] = max(merged[-1]["end"], e_t)
             else:
                 merged.append({"speaker": spk, "start": s_t, "end": e_t})
 
-        # 4. Run ASR on each speaker segment
+        # 4. Run ASR on each segment with context padding + silence buffer
         lines: list[str] = []
         rows: list[dict] = []
         spk_dur: dict[int, float] = defaultdict(float)
         spk_cnt: dict[int, int] = defaultdict(int)
+        total_len = len(work_samples)
+        sil_pad = np.zeros(int(round(0.15 * sr)), dtype=np.float32)
 
-        total_len = len(samples)
         for seg in merged:
             spk = seg["speaker"]
             s_t, e_t = seg["start"], seg["end"]
@@ -237,23 +316,30 @@ class MeetingDiarizationASRUI(ModelUI):
 
             text = "(仅说话人分离)"
             if rec is not None:
-                i0 = max(0, min(total_len, int(round(s_t * sr))))
-                i1 = max(i0, min(total_len, int(round(e_t * sr))))
-                chunk = samples[i0:i1]
+                i0 = max(0, min(total_len, int(round((s_t - pad_sec) * sr))))
+                i1 = max(i0, min(total_len, int(round((e_t + pad_sec) * sr))))
+                chunk = work_samples[i0:i1]
                 if len(chunk) >= 800:
+                    if norm_audio:
+                        cpk = float(np.max(np.abs(chunk)))
+                        if 1e-4 < cpk < 0.65:
+                            chunk = chunk * (0.85 / cpk)
+                    padded = np.concatenate([sil_pad, chunk, sil_pad])
                     st = rec.create_stream()
-                    st.accept_waveform(sr, chunk)
+                    st.accept_waveform(sr, padded)
                     rec.decode_stream(st)
                     text = (st.result.text or "").strip() or "(无有效语音)"
                 else:
                     text = "(片段过短)"
 
+            disp_s = sel_offset + s_t
+            disp_e = sel_offset + e_t
             lbl = _speaker_label(spk)
-            lines.append(f"[{_fmt_time(s_t)} - {_fmt_time(e_t)}] {lbl}: {text}")
+            lines.append(f"[{_fmt_time(disp_s)} - {_fmt_time(disp_e)}] {lbl}: {text}")
             rows.append({
                 "说话人": lbl,
-                "开始": _fmt_time(s_t),
-                "结束": _fmt_time(e_t),
+                "开始": _fmt_time(disp_s),
+                "结束": _fmt_time(disp_e),
                 "时长": f"{dur:.2f}s",
                 "识别内容": text,
             })

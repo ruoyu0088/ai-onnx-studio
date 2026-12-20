@@ -1,0 +1,31 @@
+# AI ONNX Studio 配置文件
+# 相对路径基于项目根目录解析
+
+[paths]
+# 下载的模型保存目录
+models_dir = "models"
+# 每个模型专属 UI 脚本目录（Git 友好）
+model_uis_dir = "model_uis"
+# 自动发现的本地已有模型目录（可按需增减）
+local_scan_dirs = [
+    "C:/Users/ruoyu/workspace/video_cut/.tools/tracker",
+    "C:/Users/ruoyu/workspace/KY-42C/.tools/sherpa-onnx/paraformer",
+]
+
+[hub]
+# 默认镜像: "official" (https://huggingface.co) 或 "mirror" (https://hf-mirror.com)
+endpoint_mode = "official"
+custom_endpoint = ""
+proxy = ""
+timeout_sec = 25
+
+[runtime]
+# 优先推理设备: "auto", "cuda", "directml", "cpu"
+preferred_provider = "auto"
+# CPU 推理线程数（0 表示自动）
+intra_op_threads = 0
+inter_op_threads = 0
+
+[ui]
+language = "zh"
+default_theme = "dark"

@@ -1,0 +1,655 @@
+"""Rich output visualization widgets for AI ONNX Studio."""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+import cv2
+import numpy as np
+from imgui_bundle import imgui
+from imgui_kit import (
+    DataGrid,
+    ImagePreview,
+    copy_text,
+    current_dialogs,
+    current_fonts,
+    current_theme,
+    save_rgba_png,
+    success_button,
+    u32,
+    with_alpha,
+)
+
+from .base import OutputWidget
+from .inputs import SteppedSlider
+
+
+def _to_rgba(img: np.ndarray) -> np.ndarray:
+    arr = np.asarray(img)
+    if arr.ndim == 2:
+        if arr.dtype != np.uint8:
+            lo, hi = float(np.min(arr)), float(np.max(arr))
+            norm = (arr - lo) / (hi - lo + 1e-8) if hi > lo else np.zeros_like(arr, dtype=np.float32)
+            arr = (np.clip(norm, 0.0, 1.0) * 255.0).astype(np.uint8)
+        rgb = cv2.cvtColor(arr, cv2.COLOR_GRAY2RGB)
+    elif arr.ndim == 3 and arr.shape[2] == 4:
+        return np.ascontiguousarray(arr, dtype=np.uint8)
+    elif arr.ndim == 3 and arr.shape[2] >= 3:
+        rgb = arr[:, :, :3]
+        if rgb.dtype != np.uint8:
+            if float(np.max(rgb)) <= 1.05:
+                rgb = (np.clip(rgb, 0.0, 1.0) * 255.0).astype(np.uint8)
+            else:
+                rgb = np.clip(rgb, 0.0, 255.0).astype(np.uint8)
+    else:
+        return np.zeros((16, 16, 4), dtype=np.uint8)
+    h, w = rgb.shape[:2]
+    rgba = np.empty((h, w, 4), dtype=np.uint8)
+    rgba[:, :, :3] = rgb
+    rgba[:, :, 3] = 255
+    return rgba
+
+
+def _checkerboard_blend(rgba: np.ndarray, tile: int = 12) -> np.ndarray:
+    h, w = rgba.shape[:2]
+    yy, xx = np.indices((h, w))
+    pat = (((yy // tile) + (xx // tile)) % 2 == 0)
+    bg = np.where(pat[:, :, None], 210, 165).astype(np.float32)
+    alpha = rgba[:, :, 3:4].astype(np.float32) / 255.0
+    fg = rgba[:, :, :3].astype(np.float32)
+    comp = fg * alpha + bg * (1.0 - alpha)
+    out = np.empty((h, w, 4), dtype=np.uint8)
+    out[:, :, :3] = np.clip(comp, 0, 255).astype(np.uint8)
+    out[:, :, 3] = 255
+    return out
+
+
+class ImageOutput(OutputWidget):
+    """Displays a single image or a (before, after) comparison pair with Save PNG."""
+
+    def __init__(self, key: str, label: str = "图像输出", *, height: float = 300.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._rgba_primary: np.ndarray | None = None
+        self._rgba_before: np.ndarray | None = None
+        self._view_mode = 0  # 0=结果, 1=并排对比, 2=卷帘对比
+        self._wipe = SteppedSlider(f"wipe_{key}", "卷帘位置", min_val=0.0, max_val=1.0, default=0.5, step=0.05)
+        self._prev = ImagePreview(f"##img_out_{key}", placeholder="运行推理后显示图像输出")
+        self._prev_before = ImagePreview(f"##img_out_b_{key}", placeholder="原图")
+
+    def set_data(self, data: Any) -> None:
+        if data is None:
+            self.clear()
+            return
+        if isinstance(data, tuple) and len(data) == 2:
+            self._rgba_before = _to_rgba(data[0])
+            self._rgba_primary = _to_rgba(data[1])
+            self._prev_before.set_array(self._rgba_before)
+            self._view_mode = 1
+        else:
+            self._rgba_before = None
+            self._rgba_primary = _to_rgba(data)
+            self._view_mode = 0
+        self._refresh_texture()
+        self._has_data = True
+
+    def _refresh_texture(self) -> None:
+        if self._rgba_primary is None:
+            self._prev.clear()
+            return
+        if self._rgba_before is not None and self._view_mode == 2:
+            a = self._rgba_before
+            b = self._rgba_primary
+            if a.shape[:2] != b.shape[:2]:
+                a = cv2.resize(a, (b.shape[1], b.shape[0]), interpolation=cv2.INTER_LINEAR)
+            split_x = int(round(float(self._wipe.get_value()) * b.shape[1]))
+            comp = b.copy()
+            comp[:, :split_x] = a[:, :split_x]
+            if 0 < split_x < b.shape[1]:
+                comp[:, max(0, split_x - 1) : min(b.shape[1], split_x + 1), :3] = 255
+            self._prev.set_array(comp)
+        else:
+            self._prev.set_array(self._rgba_primary)
+
+    def clear(self) -> None:
+        super().clear()
+        self._rgba_primary = None
+        self._rgba_before = None
+        self._prev.clear()
+        self._prev_before.clear()
+
+    def _save_png(self, path: str) -> None:
+        if not path or self._rgba_primary is None:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        h, w = self._rgba_primary.shape[:2]
+        save_rgba_png(path, self._rgba_primary.tobytes(), w, h)
+
+    def render(self) -> None:
+        imgui.push_id(f"img_out_{self.key}")
+        th = current_theme()
+        imgui.text(self.label)
+        if self._rgba_primary is not None:
+            h, w = self._rgba_primary.shape[:2]
+            imgui.same_line()
+            imgui.text_colored(th.text_muted, f"({w}×{h})")
+            if self._rgba_before is not None:
+                imgui.same_line()
+                for idx, name in enumerate(("结果", "并排对比", "卷帘对比")):
+                    if idx > 0:
+                        imgui.same_line()
+                    if imgui.radio_button(name, self._view_mode == idx):
+                        self._view_mode = idx
+                        self._refresh_texture()
+            imgui.same_line()
+            if imgui.small_button("保存 PNG"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file("保存输出图片", filters=["PNG", "*.png"], callback=self._save_png)
+
+        if self._rgba_before is not None and self._view_mode == 1:
+            half_w = max(80.0, (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) * 0.5)
+            self._prev_before.render(half_w, self.height)
+            imgui.same_line()
+            self._prev.render(half_w, self.height)
+        else:
+            if self._rgba_before is not None and self._view_mode == 2:
+                if self._wipe.render():
+                    self._refresh_texture()
+            self._prev.render(0.0, self.height)
+        imgui.pop_id()
+
+    def dispose(self) -> None:
+        self._prev.destroy()
+        self._prev_before.destroy()
+
+
+class DetectionOverlay(OutputWidget):
+    """Draws bounding boxes, class labels, scores, and optional keypoints on an RGB image."""
+
+    _COLORS = [
+        (59, 130, 246),
+        (16, 185, 129),
+        (245, 158, 11),
+        (239, 68, 68),
+        (168, 85, 247),
+        (6, 182, 212),
+    ]
+
+    def __init__(self, key: str, label: str = "检测可视化", *, height: float = 320.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._rgba: np.ndarray | None = None
+        self._count: int = 0
+        self._prev = ImagePreview(f"##det_out_{key}", placeholder="运行推理后显示目标检测结果")
+
+    def set_data(self, data: Any) -> None:
+        if data is None:
+            self.clear()
+            return
+        if isinstance(data, tuple) and len(data) == 2:
+            img, dets = data
+        else:
+            img, dets = data, []
+        rgba = _to_rgba(img).copy()
+        rgb = rgba[:, :, :3]
+        h, w = rgb.shape[:2]
+        dets = list(dets or [])
+        self._count = len(dets)
+
+        for idx, d in enumerate(dets):
+            box = d.get("box")
+            if not box or len(box) < 4:
+                continue
+            x1, y1, x2, y2 = [int(round(float(v))) for v in box[:4]]
+            x1, y1 = max(0, min(w - 1, x1)), max(0, min(h - 1, y1))
+            x2, y2 = max(0, min(w - 1, x2)), max(0, min(h - 1, y2))
+            col = self._COLORS[idx % len(self._COLORS)]
+            thick = max(2, int(round(min(w, h) / 260.0)))
+            cv2.rectangle(rgb, (x1, y1), (x2, y2), col, thick)
+
+            lbl = str(d.get("label", ""))
+            score = d.get("score")
+            txt = f"{lbl} {float(score):.2f}" if score is not None else lbl
+            if txt.strip():
+                font_scale = max(0.45, min(0.85, min(w, h) / 720.0))
+                (tw, th_t), base = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+                ty1 = max(0, y1 - th_t - base - 4)
+                ty2 = ty1 + th_t + base + 4
+                cv2.rectangle(rgb, (x1, ty1), (min(w - 1, x1 + tw + 6), ty2), col, -1)
+                cv2.putText(rgb, txt, (x1 + 3, ty2 - base - 2), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
+
+            kps = d.get("keypoints") or []
+            for kp in kps:
+                if len(kp) >= 2:
+                    kx, ky = int(round(float(kp[0]))), int(round(float(kp[1])))
+                    cv2.circle(rgb, (kx, ky), max(2, thick + 1), (255, 230, 0), -1)
+
+        self._rgba = rgba
+        self._prev.set_array(rgba)
+        self._has_data = True
+
+    def clear(self) -> None:
+        super().clear()
+        self._rgba = None
+        self._count = 0
+        self._prev.clear()
+
+    def _save_png(self, path: str) -> None:
+        if not path or self._rgba is None:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        h, w = self._rgba.shape[:2]
+        save_rgba_png(path, self._rgba.tobytes(), w, h)
+
+    def render(self) -> None:
+        imgui.push_id(f"det_out_{self.key}")
+        imgui.text(self.label)
+        if self._has_data:
+            imgui.same_line()
+            imgui.text_colored(current_theme().green, f"检测到 {self._count} 个目标")
+            imgui.same_line()
+            if imgui.small_button("保存 PNG"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file("保存检测结果", filters=["PNG", "*.png"], callback=self._save_png)
+        self._prev.render(0.0, self.height)
+        imgui.pop_id()
+
+    def dispose(self) -> None:
+        self._prev.destroy()
+
+
+class MaskOverlay(OutputWidget):
+    """Visualizes segmentation masks, alpha mattes, or depth maps with Overlay / Cutout / Heatmap modes."""
+
+    def __init__(self, key: str, label: str = "遮罩 / 深度图输出", *, height: float = 320.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._rgb: np.ndarray | None = None
+        self._mask: np.ndarray | None = None
+        self._cutout_rgba: np.ndarray | None = None
+        self._mode = 0  # 0=叠加, 1=透明抠图, 2=伪彩色热力图, 3=原图
+        self._opacity = SteppedSlider(f"op_{key}", "叠加透明度", min_val=0.0, max_val=1.0, default=0.55, step=0.05)
+        self._prev = ImagePreview(f"##mask_out_{key}", placeholder="运行推理后显示遮罩 / 抠图 / 深度图")
+
+    def set_data(self, data: Any) -> None:
+        if data is None:
+            self.clear()
+            return
+        if isinstance(data, tuple) and len(data) == 2:
+            img, mask = data
+            self._rgb = _to_rgba(img)[:, :, :3]
+            m = np.asarray(mask, dtype=np.float32)
+            if m.ndim == 3:
+                m = m[:, :, 0]
+            lo, hi = float(np.min(m)), float(np.max(m))
+            if hi > 1.05 or lo < -0.05:
+                m = (m - lo) / (hi - lo + 1e-8) if hi > lo else np.zeros_like(m)
+            m = np.clip(m, 0.0, 1.0)
+            if m.shape[:2] != self._rgb.shape[:2]:
+                m = cv2.resize(m, (self._rgb.shape[1], self._rgb.shape[0]), interpolation=cv2.INTER_LINEAR)
+            self._mask = m
+        else:
+            m = np.asarray(data, dtype=np.float32)
+            if m.ndim == 3:
+                m = m[:, :, 0]
+            lo, hi = float(np.min(m)), float(np.max(m))
+            m = (m - lo) / (hi - lo + 1e-8) if hi > lo else np.zeros_like(m)
+            self._mask = np.clip(m, 0.0, 1.0)
+            self._rgb = None
+            self._mode = 2
+        self._rebuild_preview()
+        self._has_data = True
+
+    def _rebuild_preview(self) -> None:
+        if self._mask is None:
+            self._prev.clear()
+            return
+        mask_u8 = (self._mask * 255.0).astype(np.uint8)
+        heat_bgr = cv2.applyColorMap(mask_u8, cv2.COLORMAP_INFERNO)
+        heat_rgb = cv2.cvtColor(heat_bgr, cv2.COLOR_BGR2RGB)
+
+        if self._rgb is None or self._mode == 2:
+            self._cutout_rgba = _to_rgba(heat_rgb)
+            self._prev.set_array(self._cutout_rgba)
+        elif self._mode == 3:
+            self._cutout_rgba = _to_rgba(self._rgb)
+            self._prev.set_array(self._cutout_rgba)
+        elif self._mode == 1:
+            h, w = self._rgb.shape[:2]
+            rgba = np.empty((h, w, 4), dtype=np.uint8)
+            rgba[:, :, :3] = self._rgb
+            rgba[:, :, 3] = mask_u8
+            self._cutout_rgba = rgba
+            self._prev.set_array(_checkerboard_blend(rgba))
+        else:
+            alpha = float(self._opacity.get_value())
+            blend = (self._rgb.astype(np.float32) * (1.0 - alpha) + heat_rgb.astype(np.float32) * alpha)
+            self._cutout_rgba = _to_rgba(np.clip(blend, 0, 255).astype(np.uint8))
+            self._prev.set_array(self._cutout_rgba)
+
+    def clear(self) -> None:
+        super().clear()
+        self._rgb = None
+        self._mask = None
+        self._cutout_rgba = None
+        self._prev.clear()
+
+    def _save_png(self, path: str) -> None:
+        if not path or self._cutout_rgba is None:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        h, w = self._cutout_rgba.shape[:2]
+        save_rgba_png(path, self._cutout_rgba.tobytes(), w, h)
+
+    def render(self) -> None:
+        imgui.push_id(f"mask_out_{self.key}")
+        imgui.text(self.label)
+        if self._has_data:
+            imgui.same_line()
+            for idx, name in enumerate(("叠加", "透明抠图", "热力图", "原图")):
+                if idx > 0:
+                    imgui.same_line()
+                if imgui.radio_button(name, self._mode == idx):
+                    self._mode = idx
+                    self._rebuild_preview()
+            imgui.same_line()
+            if imgui.small_button("保存 PNG"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file("保存结果图", filters=["PNG", "*.png"], callback=self._save_png)
+            if self._mode == 0 and self._rgb is not None:
+                if self._opacity.render():
+                    self._rebuild_preview()
+        self._prev.render(0.0, self.height)
+        imgui.pop_id()
+
+    def dispose(self) -> None:
+        self._prev.destroy()
+
+
+class TopKBarOutput(OutputWidget):
+    """Horizontal bar chart for classification Top-K probabilities."""
+
+    def __init__(self, key: str, label: str = "Top-K 分类结果") -> None:
+        super().__init__(key, label)
+        self._items: list[tuple[str, float]] = []
+
+    def set_data(self, data: Any) -> None:
+        self._items = [(str(k), float(v)) for k, v in (data or [])]
+        self._has_data = bool(self._items)
+
+    def clear(self) -> None:
+        super().clear()
+        self._items.clear()
+
+    def render(self) -> None:
+        imgui.push_id(f"topk_{self.key}")
+        th = current_theme()
+        imgui.text(self.label)
+        if not self._items:
+            imgui.text_colored(th.text_muted, "暂无分类结果")
+            imgui.pop_id()
+            return
+        for idx, (name, score) in enumerate(self._items):
+            frac = float(np.clip(score, 0.0, 1.0))
+            imgui.text(f"{idx + 1}. {name}")
+            imgui.push_style_color(imgui.Col_.plot_histogram, th.accent if idx == 0 else th.cyan)
+            imgui.progress_bar(frac, imgui.ImVec2(-1.0, 18.0), f"{frac * 100:.2f}%")
+            imgui.pop_style_color()
+        imgui.pop_id()
+
+
+class TextOutput(OutputWidget):
+    def __init__(self, key: str, label: str = "文本输出", *, height: float = 150.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._text = ""
+
+    def set_data(self, data: Any) -> None:
+        self._text = "" if data is None else str(data)
+        self._has_data = bool(self._text)
+
+    def clear(self) -> None:
+        super().clear()
+        self._text = ""
+
+    def render(self) -> None:
+        imgui.push_id(f"txt_out_{self.key}")
+        imgui.text(self.label)
+        if self._text:
+            imgui.same_line()
+            if imgui.small_button("复制文本"):
+                copy_text(self._text)
+        imgui.input_text_multiline(
+            "##ro",
+            self._text,
+            imgui.ImVec2(-1.0, self.height),
+            imgui.InputTextFlags_.read_only,
+        )
+        imgui.pop_id()
+
+
+class SubtitleOutput(OutputWidget):
+    """Timestamped ASR subtitle list with Copy Text / Copy SRT."""
+
+    def __init__(self, key: str, label: str = "语音识别字幕", *, height: float = 200.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._rows: list[dict[str, Any]] = []
+        self._grid = DataGrid(f"##sub_grid_{key}", [], empty_text="暂无识别结果")
+
+    def set_data(self, data: Any) -> None:
+        rows: list[dict[str, Any]] = []
+        for it in data or []:
+            s = float(it.get("start", 0.0))
+            e = float(it.get("end", 0.0))
+            rows.append({
+                "开始": f"{s:.2f}s",
+                "结束": f"{e:.2f}s",
+                "文本": str(it.get("text", "")),
+            })
+        self._rows = rows
+        self._grid.set_data(rows)
+        self._has_data = bool(rows)
+
+    def clear(self) -> None:
+        super().clear()
+        self._rows.clear()
+        self._grid.set_data([])
+
+    def render(self) -> None:
+        imgui.push_id(f"sub_out_{self.key}")
+        imgui.text(self.label)
+        if self._rows:
+            imgui.same_line()
+            if imgui.small_button("复制全文"):
+                copy_text("\n".join(r["文本"] for r in self._rows))
+        self._grid.render(height=self.height)
+        imgui.pop_id()
+
+
+class AudioOutput(OutputWidget):
+    """Audio waveform preview + Play/Stop button via sounddevice."""
+
+    def __init__(self, key: str, label: str = "音频输出") -> None:
+        super().__init__(key, label)
+        self._samples: np.ndarray | None = None
+        self._sr: int = 16000
+
+    def set_data(self, data: Any) -> None:
+        if isinstance(data, tuple) and len(data) == 2:
+            self._samples = np.asarray(data[0], dtype=np.float32).ravel()
+            self._sr = int(data[1])
+            self._has_data = len(self._samples) > 0
+        else:
+            self.clear()
+
+    def clear(self) -> None:
+        super().clear()
+        self._samples = None
+
+    def render(self) -> None:
+        imgui.push_id(f"aud_out_{self.key}")
+        th = current_theme()
+        imgui.text(self.label)
+        if self._samples is not None and len(self._samples) > 0:
+            dur = len(self._samples) / max(1, self._sr)
+            imgui.same_line()
+            imgui.text_colored(th.text_muted, f"{dur:.2f}s @ {self._sr}Hz")
+            imgui.same_line()
+            with success_button(th):
+                if imgui.small_button("播放"):
+                    try:
+                        import sounddevice as sd
+                        sd.stop()
+                        sd.play(self._samples, self._sr)
+                    except Exception:
+                        pass
+            imgui.same_line()
+            if imgui.small_button("停止"):
+                try:
+                    import sounddevice as sd
+                    sd.stop()
+                except Exception:
+                    pass
+        else:
+            imgui.text_colored(th.text_muted, "暂无音频输出")
+        imgui.pop_id()
+
+
+class TableOutput(OutputWidget):
+    def __init__(self, key: str, label: str = "表格输出", *, height: float = 190.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._grid = DataGrid(f"##tbl_out_{key}", [], empty_text="暂无表格数据")
+
+    def set_data(self, data: Any) -> None:
+        rows = list(data or [])
+        self._grid.set_data(rows)
+        self._has_data = bool(rows)
+
+    def clear(self) -> None:
+        super().clear()
+        self._grid.set_data([])
+
+    def render(self) -> None:
+        imgui.push_id(f"tbl_out_{self.key}")
+        imgui.text(self.label)
+        self._grid.render(height=self.height)
+        imgui.pop_id()
+
+
+class JsonOutput(OutputWidget):
+    def __init__(self, key: str, label: str = "JSON 输出", *, height: float = 160.0) -> None:
+        super().__init__(key, label)
+        self.height = height
+        self._text = ""
+
+    def set_data(self, data: Any) -> None:
+        if data is None:
+            self.clear()
+            return
+        try:
+            self._text = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+        except Exception:
+            self._text = str(data)
+        self._has_data = True
+
+    def clear(self) -> None:
+        super().clear()
+        self._text = ""
+
+    def render(self) -> None:
+        imgui.push_id(f"json_out_{self.key}")
+        imgui.text(self.label)
+        if self._text:
+            imgui.same_line()
+            if imgui.small_button("复制 JSON"):
+                copy_text(self._text)
+        fonts = current_fonts()
+        if fonts is not None:
+            with fonts.use_mono():
+                imgui.input_text_multiline("##ro", self._text, imgui.ImVec2(-1.0, self.height), imgui.InputTextFlags_.read_only)
+        else:
+            imgui.input_text_multiline("##ro", self._text, imgui.ImVec2(-1.0, self.height), imgui.InputTextFlags_.read_only)
+        imgui.pop_id()
+
+
+class TensorStatsOutput(OutputWidget):
+    """Displays tensor shapes, dtypes, min/max/mean/std, preview slice, and Save .npy."""
+
+    def __init__(self, key: str, label: str = "输出张量统计") -> None:
+        super().__init__(key, label)
+        self._tensors: dict[str, np.ndarray] = {}
+        self._rows: list[dict[str, Any]] = []
+        self._grid = DataGrid(f"##ts_grid_{key}", [], empty_text="运行推理后显示输出张量统计")
+
+    def set_data(self, data: Any) -> None:
+        self._tensors.clear()
+        self._rows.clear()
+        if data is None:
+            self.clear()
+            return
+        if isinstance(data, dict):
+            items = list(data.items())
+        elif isinstance(data, (list, tuple)):
+            items = [(f"output_{i}", v) for i, v in enumerate(data)]
+        else:
+            items = [("output", data)]
+
+        for name, val in items:
+            arr = np.asarray(val)
+            self._tensors[str(name)] = arr
+            flat = arr.ravel()
+            if arr.size > 0 and np.issubdtype(arr.dtype, np.number):
+                mn = f"{float(np.min(arr)):.4g}"
+                mx = f"{float(np.max(arr)):.4g}"
+                mean = f"{float(np.mean(arr)):.4g}"
+                std = f"{float(np.std(arr)):.4g}"
+            else:
+                mn = mx = mean = std = "-"
+            preview = ", ".join(f"{x:.3g}" if isinstance(x, (float, np.floating)) else str(x) for x in flat[:6])
+            self._rows.append({
+                "名称": str(name),
+                "Shape": str(list(arr.shape)),
+                "DType": str(arr.dtype),
+                "Min": mn,
+                "Max": mx,
+                "Mean": mean,
+                "Std": std,
+                "前6项": preview,
+            })
+        self._grid.set_data(self._rows)
+        self._has_data = bool(self._rows)
+
+    def clear(self) -> None:
+        super().clear()
+        self._tensors.clear()
+        self._rows.clear()
+        self._grid.set_data([])
+
+    def _save_npz(self, path: str) -> None:
+        if not path or not self._tensors:
+            return
+        if not path.lower().endswith(".npz"):
+            path += ".npz"
+        np.savez(path, **self._tensors)
+
+    def render(self) -> None:
+        imgui.push_id(f"tstat_{self.key}")
+        imgui.text(self.label)
+        if self._tensors:
+            imgui.same_line()
+            if imgui.small_button("导出 .npz"):
+                dialogs = current_dialogs()
+                if dialogs is not None:
+                    dialogs.save_file("导出张量 (.npz)", filters=["NumPy Archive", "*.npz"], callback=self._save_npz)
+        self._grid.render(height=180.0)
+        imgui.pop_id()

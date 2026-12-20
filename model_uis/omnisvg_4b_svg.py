@@ -27,7 +27,11 @@ def _rasterize_svg(svg_str: str, size: int = 512) -> np.ndarray | None:
         return None
     try:
         import resvg_py
-        png = resvg_py.svg_to_bytes(svg_string=svg_str, width=size, height=size)
+        from ui_sdk.outputs import _repair_svg_xml
+        try:
+            png = resvg_py.svg_to_bytes(svg_string=svg_str, width=size, height=size, dpi=96.0)
+        except Exception:
+            png = resvg_py.svg_to_bytes(svg_string=_repair_svg_xml(svg_str), width=size, height=size, dpi=96.0)
         im = Image.open(io.BytesIO(bytes(png))).convert("RGBA")
         bg = Image.new("RGB", im.size, (255, 255, 255))
         bg.paste(im, mask=im.split()[3])
@@ -111,7 +115,7 @@ class OmniSVG4BSvgUI(ModelUI):
     def build_outputs(self):
         return [
             ImageOutput("compare", label="原图 vs SVG 矢量渲染对比（并排 / 卷帘 / 放大 / 导出 PNG）", height=380.0),
-            SvgOutput("svg", label="生成的 SVG 矢量代码（一键保存 .svg / 复制源码）", height=180.0),
+            SvgOutput("svg", label="SVG 矢量图直接预览（滚轮缩放 / 切换透明底 / 保存 SVG & 高清 PNG）", height=320.0),
             JsonOutput("info", label="OmniSVG 生成统计", height=115.0),
         ]
 

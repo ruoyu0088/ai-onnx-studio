@@ -480,24 +480,128 @@ class TextOutput(OutputWidget):
         imgui.pop_id()
 
 
-class SvgOutput(OutputWidget):
-    """SVG code viewer with one-click Copy SVG and Save .svg file export."""
+def _repair_svg_xml(svg_str: str) -> str:
+    """Best-effort repair for truncated LLM-generated SVG so valid prefix paths can still render."""
+    s = (svg_str or "").strip()
+    if "<svg" not in s:
+        return s
+    s = s[s.index("<svg"):]
+    if "</svg>" in s:
+        s = s[: s.rindex("</svg>") + 6]
+    # Remove any incomplete trailing open tag like `<path d="M12 34`
+    last_lt = s.rfind("<")
+    last_gt = s.rfind(">")
+    if last_lt > last_gt:
+        s = s[:last_lt]
+    # Close any unclosed container tags (simple stack)
+    import re
+    stack: list[str] = []
+    for m in re.finditer(r"<(/?)([a-zA-Z][\w:-]*)([^>]*?)(/?)>", s):
+        is_close, tag, _attrs, is_self = m.group(1) == "/", m.group(2), m.group(3), m.group(4) == "/"
+        if is_self:
+            continue
+        if is_close:
+            if tag in stack:
+                while stack:
+                    popped = stack.pop()
+                    if popped == tag:
+                        break
+        else:
+            stack.append(tag)
+    while stack:
+        s += f"</{stack.pop()}>"
+    return s
 
-    def __init__(self, key: str, label: str = "SVG 矢量源码", *, height: float = 160.0) -> None:
+
+def _make_checkerboard_rgba(w: int, h: int, cell: int = 16) -> np.ndarray:
+    yy, xx = np.indices((h, w))
+    pat = (((yy // cell) + (xx // cell)) & 1).astype(np.uint8)
+    bg = np.empty((h, w, 4), dtype=np.uint8)
+    c1, c2 = 228, 198
+    gray = np.where(pat == 0, c1, c2).astype(np.uint8)
+    bg[:, :, 0] = gray
+    bg[:, :, 1] = gray
+    bg[:, :, 2] = gray
+    bg[:, :, 3] = 255
+    return bg
+
+
+class SvgOutput(OutputWidget):
+    """Interactive visual SVG preview (zoom/pan/popout via resvg_py) + Save SVG/PNG + Copy source."""
+
+    def __init__(self, key: str, label: str = "SVG 矢量图预览", *, height: float = 340.0) -> None:
         super().__init__(key, label)
         self.height = height
         self._svg: str = ""
         self._status: str = ""
+        self._render_err: str = ""
+        self._white_bg: bool = True
+        self._rgba_raw: np.ndarray | None = None
+        self._canvas = InteractiveImageCanvas(
+            f"##svg_canvas_{key}",
+            title=f"大图查看 SVG - {label}",
+            placeholder="暂无有效 SVG 矢量预览",
+        )
+
+    def _rerender_svg(self, size: int = 640) -> None:
+        self._render_err = ""
+        self._rgba_raw = None
+        if not self._svg.strip():
+            self._canvas.clear()
+            return
+        try:
+            import resvg_py
+            from PIL import Image
+            try:
+                png = resvg_py.svg_to_bytes(svg_string=self._svg, width=size, height=size, dpi=96.0)
+            except Exception as first_err:
+                repaired = _repair_svg_xml(self._svg)
+                try:
+                    png = resvg_py.svg_to_bytes(svg_string=repaired, width=size, height=size, dpi=96.0)
+                    self._render_err = f"原 SVG 存在截断/语法不完整，已自动修复预览 ({str(first_err)[:60]})"
+                except Exception as second_err:
+                    self._render_err = f"SVG 渲染失败: {second_err}"
+                    self._canvas.clear()
+                    return
+            im = Image.open(io.BytesIO(bytes(png))).convert("RGBA")
+            self._rgba_raw = np.asarray(im, dtype=np.uint8)
+            self._update_canvas_bg()
+        except Exception as exc:
+            self._render_err = f"SVG 渲染异常: {exc}"
+            self._canvas.clear()
+
+    def _update_canvas_bg(self) -> None:
+        if self._rgba_raw is None:
+            self._canvas.clear()
+            return
+        h, w = self._rgba_raw.shape[:2]
+        alpha = self._rgba_raw[:, :, 3:4].astype(np.float32) / 255.0
+        fg = self._rgba_raw[:, :, :3].astype(np.float32)
+        if self._white_bg:
+            bg = np.full((h, w, 3), 255.0, dtype=np.float32)
+        else:
+            bg = _make_checkerboard_rgba(w, h)[:, :, :3].astype(np.float32)
+        comp = np.clip(fg * alpha + bg * (1.0 - alpha), 0, 255).astype(np.uint8)
+        out = np.concatenate([comp, np.full((h, w, 1), 255, dtype=np.uint8)], axis=2)
+        self._canvas.set_array(out)
 
     def set_data(self, data: Any) -> None:
         self._svg = "" if data is None else str(data)
         self._has_data = bool(self._svg.strip())
         self._status = f"{len(self._svg):,} 字符" if self._has_data else ""
+        self._rerender_svg(size=640)
+        self._canvas.reset_view()
 
     def clear(self) -> None:
         super().clear()
         self._svg = ""
         self._status = ""
+        self._render_err = ""
+        self._rgba_raw = None
+        self._canvas.clear()
+
+    def dispose(self) -> None:
+        self._canvas.destroy()
 
     def _save_svg(self, path: str) -> None:
         if not path or not self._svg:
@@ -511,35 +615,78 @@ class SvgOutput(OutputWidget):
         except Exception as exc:
             self._status = f"保存失败: {exc}"
 
+    def _save_png_hd(self, path: str) -> None:
+        if not path or not self._svg:
+            return
+        if not path.lower().endswith(".png"):
+            path = path + ".png"
+        try:
+            import resvg_py
+            png = resvg_py.svg_to_bytes(svg_string=_repair_svg_xml(self._svg), width=1024, height=1024, dpi=96.0)
+            with open(path, "wb") as f:
+                f.write(bytes(png))
+            self._status = f"已导出高清 PNG: {os.path.basename(path)}"
+        except Exception as exc:
+            self._status = f"导出 PNG 失败: {exc}"
+
     def render(self) -> None:
         imgui.push_id(f"svg_out_{self.key}")
-        th = current_theme()
-        imgui.text(self.label)
-        if self._status:
-            imgui.same_line()
-            imgui.text_colored(th.text_muted, self._status)
-        if self._svg:
-            imgui.same_line()
-            with success_button(th):
-                if imgui.small_button("保存 SVG"):
+        try:
+            th = current_theme()
+            imgui.text(self.label)
+            if self._status:
+                imgui.same_line()
+                imgui.text_colored(th.text_muted, self._status)
+            if self._svg:
+                imgui.same_line()
+                with success_button(th):
+                    if imgui.small_button("保存 SVG"):
+                        dialogs = current_dialogs()
+                        if dialogs is not None:
+                            dialogs.save_file(
+                                "保存 SVG 矢量图",
+                                filters=["SVG 矢量图", "*.svg"],
+                                callback=self._save_svg,
+                            )
+                imgui.same_line()
+                if imgui.small_button("导出高清 PNG"):
                     dialogs = current_dialogs()
                     if dialogs is not None:
                         dialogs.save_file(
-                            "保存 SVG 矢量图",
-                            filters=["SVG 矢量图", "*.svg"],
-                            callback=self._save_svg,
+                            "导出 1024px 高清 PNG",
+                            filters=["PNG 图像", "*.png"],
+                            callback=self._save_png_hd,
                         )
-            imgui.same_line()
-            if imgui.small_button("复制 SVG 代码"):
-                copy_text(self._svg)
-                self._status = "已复制 SVG 代码"
-        imgui.input_text_multiline(
-            "##svg_ro",
-            self._svg,
-            imgui.ImVec2(-1.0, self.height),
-            imgui.InputTextFlags_.read_only,
-        )
-        imgui.pop_id()
+                imgui.same_line()
+                if imgui.small_button("复制源码"):
+                    copy_text(self._svg)
+                    self._status = "已复制 SVG 源码"
+                imgui.same_line()
+                bg_lbl = "底色: 白底" if self._white_bg else "底色: 透明格"
+                if imgui.small_button(bg_lbl):
+                    self._white_bg = not self._white_bg
+                    self._update_canvas_bg()
+
+            if self._render_err:
+                imgui.text_colored(th.amber, f"! {self._render_err}")
+
+            if self._rgba_raw is not None:
+                self._canvas.render_toolbar(hint_text="滚轮缩放 | 左键平移 | 大图查看")
+                self._canvas.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
+                self._canvas.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左键/右键平移")
+            elif self._has_data and not self._render_err:
+                imgui.text_colored(th.text_muted, "未能渲染出可见图形")
+
+            if self._svg and imgui.tree_node("查看 SVG 矢量源码"):
+                imgui.input_text_multiline(
+                    "##svg_ro",
+                    self._svg,
+                    imgui.ImVec2(-1.0, 160.0),
+                    imgui.InputTextFlags_.read_only,
+                )
+                imgui.tree_pop()
+        finally:
+            imgui.pop_id()
 
 
 class SubtitleOutput(OutputWidget):

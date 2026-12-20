@@ -126,6 +126,7 @@ class MeetingDiarizationASRUI(ModelUI):
                 tooltip="日常中/日语会议推荐 SenseVoice-Small（速度快、无复读）；需要对比时可切换 Whisper",
             ),
             SteppedSlider("num_speakers", label="参会人数", min_val=0, max_val=12, default=0, step=1, is_int=True, tooltip="0 = 自动估计；如果明确知道实际人数（如 2 人对话），填准确数字分离效果最稳"),
+            Checkbox("anti_outlier", label="抗杂音离群保护", default=True, tooltip="长录音指定人数时多分配 1 个离群槽位吸收挂断音/提示音/杂音，防止把两个真人挤成同一说话人"),
             SteppedSlider("cluster_thresh", label="聚类阈值", min_val=0.20, max_val=0.95, default=0.70, step=0.05, tooltip="仅在参会人数为 0 时生效；数值越大越容易合并，越小分得越细（推荐 0.65~0.75）"),
             SteppedSlider("min_dur_on", label="最短发言 (秒)", min_val=0.10, max_val=2.00, default=0.40, step=0.10, tooltip="过滤短于此时长的碎片段，适当调高可减少短应答干扰"),
             SteppedSlider("pad_sec", label="切片缓冲 (秒)", min_val=0.00, max_val=0.50, default=0.20, step=0.05, tooltip="每段发言前后额外保留的上下文时间，防止句首或句尾吞字"),
@@ -266,6 +267,7 @@ class MeetingDiarizationASRUI(ModelUI):
         backend_str = str(inputs["asr_backend"])
         threads = int(inputs["threads"])
         num_spk = int(inputs["num_speakers"])
+        anti_outlier = bool(inputs.get("anti_outlier", True))
         thresh = float(inputs["cluster_thresh"])
         min_on = float(inputs["min_dur_on"])
         pad_sec = float(inputs["pad_sec"])
@@ -335,8 +337,11 @@ class MeetingDiarizationASRUI(ModelUI):
             if 1e-4 < pk < 0.7:
                 work_samples = work_samples * (0.85 / pk)
 
+        audio_dur = len(work_samples) / float(max(1, sr))
+        eff_num_spk = (num_spk + 1) if (num_spk >= 2 and anti_outlier and audio_dur > 60.0) else num_spk
+
         ctx.report_progress(0.05, "正在执行说话人分离...")
-        sd = self._get_diarizer(ctx, seg_entry.model_path, emb_entry.model_path, num_spk, thresh, min_on, threads)
+        sd = self._get_diarizer(ctx, seg_entry.model_path, emb_entry.model_path, eff_num_spk, thresh, min_on, threads)
         def _sd_cb(done_chunks: int, total_chunks: int) -> int:
             if ctx.is_cancelled:
                 return 1
@@ -350,8 +355,34 @@ class MeetingDiarizationASRUI(ModelUI):
             return {"transcript": {"segments": [], "samples": work_samples, "sample_rate": sr}, "stats": []}
 
         # Filter tiny segments (<0.7s) that are completely nested inside a longer segment (prevents duplicate ASR)
-        cleaned: list[dict] = []
         raw_list = [{"speaker": int(seg.speaker), "start": float(seg.start), "end": float(seg.end)} for seg in raw_segs]
+
+        # If anti-outlier extra cluster slot was used, prune tiny noise/beep outlier clusters
+        if eff_num_spk > num_spk:
+            dur_by_spk: dict[int, float] = defaultdict(float)
+            cnt_by_spk: dict[int, int] = defaultdict(int)
+            for r in raw_list:
+                dur_by_spk[r["speaker"]] += max(0.0, r["end"] - r["start"])
+                cnt_by_spk[r["speaker"]] += 1
+            if len(dur_by_spk) > num_spk:
+                total_d = sum(dur_by_spk.values()) or 1e-6
+                ranked = sorted(dur_by_spk.keys(), key=lambda s: dur_by_spk[s], reverse=True)
+                keep_spks = set(ranked[:num_spk])
+                for extra_spk in ranked[num_spk:]:
+                    # Only keep an extra cluster if it has substantial real speech (>= 8% duration & >= 4 segments)
+                    if dur_by_spk[extra_spk] / total_d >= 0.08 and cnt_by_spk[extra_spk] >= 4:
+                        keep_spks.add(extra_spk)
+                raw_list = [r for r in raw_list if r["speaker"] in keep_spks]
+
+        # Remap speaker IDs in order of first appearance so 说话人 A is always the first speaker
+        spk_remap: dict[int, int] = {}
+        for r in raw_list:
+            old_id = r["speaker"]
+            if old_id not in spk_remap:
+                spk_remap[old_id] = len(spk_remap)
+            r["speaker"] = spk_remap[old_id]
+
+        cleaned: list[dict] = []
         for idx_r, cur_r in enumerate(raw_list):
             dur_r = cur_r["end"] - cur_r["start"]
             if dur_r < 0.70:

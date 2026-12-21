@@ -128,7 +128,7 @@ class Florence2BaseFTUI(ModelUI):
     def build_outputs(self):
         return [
             DetectionOverlay("vis", label="物体定位标注可视化（滚轮缩放 / 大图弹窗查看）", height=400.0),
-            TableOutput("table", label="检测到的物体位置明细（支持复制 / 保存 CSV）", height=180.0),
+            TableOutput("table", label="检测到的物体位置明细（勾选切换显示 · 支持复制 / 保存 CSV）", height=300.0),
             TextOutput("summary", label="画面描述 / 原始识别结果", height=110.0),
         ]
 

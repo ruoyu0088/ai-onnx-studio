@@ -997,7 +997,7 @@ class TableOutput(OutputWidget):
         key: str,
         label: str = "表格输出",
         *,
-        height: float = 190.0,
+        height: float = 280.0,
         checkable: bool = False,
         on_selection_change: Any = None,
     ) -> None:

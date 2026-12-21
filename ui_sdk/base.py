@@ -146,6 +146,12 @@ class ModelUI:
         if not self._built:
             self._inputs = list(self.build_inputs() or [])
             self._outputs = list(self.build_outputs() or [])
+            # Auto-link DetectionOverlay with TableOutput so multi-select rows filter drawn boxes live
+            from .outputs import DetectionOverlay, TableOutput
+            det_w = next((w for w in self._outputs if isinstance(w, DetectionOverlay)), None)
+            tbl_w = next((w for w in self._outputs if isinstance(w, TableOutput)), None)
+            if det_w is not None and tbl_w is not None:
+                tbl_w.enable_checkable(on_selection_change=det_w.set_selected_indices)
             self._built = True
 
     @property

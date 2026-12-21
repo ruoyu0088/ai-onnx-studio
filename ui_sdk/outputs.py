@@ -228,8 +228,12 @@ class DetectionOverlay(OutputWidget):
     def __init__(self, key: str, label: str = "检测可视化", *, height: float = 420.0) -> None:
         super().__init__(key, label)
         self.height = height
+        self._base_rgba: np.ndarray | None = None
+        self._dets: list[dict[str, Any]] = []
+        self._selected_indices: set[int] | None = None
         self._rgba: np.ndarray | None = None
         self._count: int = 0
+        self._visible_count: int = 0
         self._prev = InteractiveImageCanvas(f"##det_out_{key}", title=f"检测结果大图 - {self.label}", placeholder="运行推理后显示目标检测结果")
 
     def set_data(self, data: Any) -> None:
@@ -240,16 +244,34 @@ class DetectionOverlay(OutputWidget):
             img, dets = data
         else:
             img, dets = data, []
-        rgba = _to_rgba(img).copy()
+        self._base_rgba = _to_rgba(img).copy()
+        self._dets = list(dets or [])
+        self._count = len(self._dets)
+        self._selected_indices = None
+        self._redraw_boxes()
+        self._has_data = True
+
+    def set_selected_indices(self, indices: set[int] | None) -> None:
+        """Filter which detection indices are drawn on the image (None = draw all)."""
+        self._selected_indices = None if indices is None else set(indices)
+        if self._base_rgba is not None:
+            self._redraw_boxes()
+
+    def _redraw_boxes(self) -> None:
+        if self._base_rgba is None:
+            return
+        rgba = self._base_rgba.copy()
         rgb = np.ascontiguousarray(rgba[:, :, :3])
         h, w = rgb.shape[:2]
-        dets = list(dets or [])
-        self._count = len(dets)
+        visible = 0
 
-        for idx, d in enumerate(dets):
+        for idx, d in enumerate(self._dets):
+            if self._selected_indices is not None and idx not in self._selected_indices:
+                continue
             box = d.get("box")
             if not box or len(box) < 4:
                 continue
+            visible += 1
             x1, y1, x2, y2 = [int(round(float(v))) for v in box[:4]]
             x1, y1 = max(0, min(w - 1, x1)), max(0, min(h - 1, y1))
             x2, y2 = max(0, min(w - 1, x2)), max(0, min(h - 1, y2))
@@ -276,13 +298,17 @@ class DetectionOverlay(OutputWidget):
 
         rgba[:, :, :3] = rgb
         self._rgba = rgba
+        self._visible_count = visible
         self._prev.set_array(rgba)
-        self._has_data = True
 
     def clear(self) -> None:
         super().clear()
+        self._base_rgba = None
+        self._dets.clear()
+        self._selected_indices = None
         self._rgba = None
         self._count = 0
+        self._visible_count = 0
         self._prev.clear()
 
     def _save_png(self, path: str) -> None:
@@ -297,7 +323,10 @@ class DetectionOverlay(OutputWidget):
         imgui.text(self.label)
         if self._has_data:
             imgui.same_line()
-            imgui.text_colored(current_theme().green, f"检测到 {self._count} 个目标")
+            if self._selected_indices is not None and self._visible_count != self._count:
+                imgui.text_colored(current_theme().amber, f"显示 {self._visible_count}/{self._count} 个目标")
+            else:
+                imgui.text_colored(current_theme().green, f"检测到 {self._count} 个目标")
             imgui.same_line()
             if imgui.small_button("保存 PNG"):
                 dialogs = current_dialogs()
@@ -963,27 +992,76 @@ class AudioOutput(OutputWidget):
 
 
 class TableOutput(OutputWidget):
-    def __init__(self, key: str, label: str = "表格输出", *, height: float = 190.0) -> None:
+    def __init__(
+        self,
+        key: str,
+        label: str = "表格输出",
+        *,
+        height: float = 190.0,
+        checkable: bool = False,
+        on_selection_change: Any = None,
+    ) -> None:
         super().__init__(key, label)
         self.height = height
+        self.checkable = bool(checkable)
+        self._on_selection_change = on_selection_change
         self._rows: list[dict[str, Any]] = []
+        self._cols: list[str] = []
+        self._checked: set[int] = set()
         self._grid = DataGrid(f"##tbl_out_{key}", [], empty_text="暂无表格数据")
+
+    def enable_checkable(self, on_selection_change: Any = None) -> None:
+        self.checkable = True
+        if on_selection_change is not None:
+            self._on_selection_change = on_selection_change
+
+    def _emit_selection(self) -> None:
+        if self._on_selection_change is not None:
+            self._on_selection_change(set(self._checked))
 
     def set_data(self, data: Any) -> None:
         rows = list(data or [])
         self._rows = [r for r in rows if isinstance(r, dict)]
+        cols: list[str] = []
+        for r in self._rows:
+            for k in r.keys():
+                ks = str(k)
+                if ks not in cols:
+                    cols.append(ks)
+        self._cols = cols
+        self._checked = set(range(len(self._rows)))
         self._grid.set_data(rows)
         self._has_data = bool(rows)
+        if self.checkable:
+            self._emit_selection()
 
     def clear(self) -> None:
         super().clear()
         self._rows.clear()
+        self._cols.clear()
+        self._checked.clear()
         self._grid.set_data([])
 
     def render(self) -> None:
         imgui.push_id(f"tbl_out_{self.key}")
+        th = current_theme()
         imgui.text(self.label)
         if self._rows:
+            if self.checkable:
+                imgui.same_line()
+                imgui.text_colored(th.text_muted, f"已选 {len(self._checked)}/{len(self._rows)}")
+                imgui.same_line()
+                if imgui.small_button("全选"):
+                    self._checked = set(range(len(self._rows)))
+                    self._emit_selection()
+                imgui.same_line(0.0, 4.0)
+                if imgui.small_button("反选"):
+                    self._checked = set(range(len(self._rows))) - self._checked
+                    self._emit_selection()
+                imgui.same_line(0.0, 4.0)
+                if imgui.small_button("清空"):
+                    self._checked.clear()
+                    self._emit_selection()
             imgui.same_line()
             if imgui.small_button("复制 CSV"):
                 copy_text(_rows_to_csv(self._rows))
@@ -996,7 +1074,56 @@ class TableOutput(OutputWidget):
                         filters=["CSV", "*.csv"],
                         callback=lambda p: _save_rows_csv(p, self._rows),
                     )
-        self._grid.render(height=self.height)
+
+        if self.checkable and self._rows and self._cols:
+            flags = (
+                imgui.TableFlags_.borders
+                | imgui.TableFlags_.row_bg
+                | imgui.TableFlags_.resizable
+                | imgui.TableFlags_.scroll_y
+                | imgui.TableFlags_.sizing_stretch_prop
+            )
+            if imgui.begin_table(f"##chk_tbl_{self.key}", len(self._cols) + 1, flags, imgui.ImVec2(0.0, self.height)):
+                imgui.table_setup_scroll_freeze(0, 1)
+                imgui.table_setup_column("显示", imgui.TableColumnFlags_.width_fixed, 42.0)
+                for col in self._cols:
+                    imgui.table_setup_column(col)
+                imgui.table_headers_row()
+
+                sel_changed = False
+                for idx, row in enumerate(self._rows):
+                    imgui.table_next_row()
+                    imgui.table_set_column_index(0)
+                    is_on = idx in self._checked
+                    ch, nv = imgui.checkbox(f"##row_chk_{idx}", is_on)
+                    if ch:
+                        if nv:
+                            self._checked.add(idx)
+                        else:
+                            self._checked.discard(idx)
+                        sel_changed = True
+                    for c_i, col in enumerate(self._cols):
+                        imgui.table_set_column_index(c_i + 1)
+                        val_str = str(row.get(col, ""))
+                        if c_i == 0:
+                            clicked = imgui.selectable(
+                                f"{val_str}##rsel_{idx}",
+                                is_on,
+                                imgui.SelectableFlags_.span_all_columns | imgui.SelectableFlags_.allow_overlap,
+                            )[0]
+                            if clicked:
+                                if is_on:
+                                    self._checked.discard(idx)
+                                else:
+                                    self._checked.add(idx)
+                                sel_changed = True
+                        else:
+                            imgui.text_unformatted(val_str)
+                imgui.end_table()
+                if sel_changed:
+                    self._emit_selection()
+        else:
+            self._grid.render(height=self.height)
         imgui.pop_id()
 
 

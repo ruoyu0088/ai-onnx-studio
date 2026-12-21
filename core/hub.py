@@ -78,6 +78,25 @@ class DownloadTask:
 # Classic lightweight ONNX models hosted directly on Hugging Face / GitHub Releases for one-click testing
 CURATED_MODELS: list[CuratedModel] = [
     CuratedModel(
+        key="florence2_base_ft",
+        name="Florence-2 Base-FT 微软全能看图找物/描述/OCR (ONNX FP16)",
+        repo_id="onnx-community/Florence-2-base-ft",
+        task="object-detection",
+        files=[
+            "onnx/vision_encoder_fp16.onnx",
+            "onnx/embed_tokens_fp16.onnx",
+            "onnx/encoder_model_fp16.onnx",
+            "onnx/decoder_model_fp16.onnx",
+            "tokenizer.json",
+            "config.json",
+            "preprocessor_config.json",
+        ],
+        primary_file="onnx/vision_encoder_fp16.onnx",
+        size_hint="~520 MB",
+        description="微软开源轻量视觉大模型：给图即可自动全图自由找物体 (<OD>)、密集区域描述 (<DENSE_REGION_CAPTION>)、按文字找指定物体、OCR 定位与整图描述，支持 CUDA 加速。",
+        tags=["vision", "detection", "ocr", "caption"],
+    ),
+    CuratedModel(
         key="starvector_1b_svg",
         name="StarVector-1B 图像转 SVG 矢量大模型 (INT4 · 推荐)",
         repo_id="moonbox-dev/starvector-1b-im2svg-ONNX",

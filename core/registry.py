@@ -147,8 +147,16 @@ class ModelRegistry:
         abs_path = os.path.abspath(model_path)
         existing = self.find_by_path(abs_path)
         if existing is not None:
+            if key:
+                desired_key = slugify_model_key(key)
+                if desired_key and desired_key != existing.key and desired_key not in self._entries:
+                    self._entries.pop(existing.key, None)
+                    existing.key = desired_key
+                    self._entries[desired_key] = existing
             if name:
                 existing.name = name
+            if source and source != "local":
+                existing.source = source
             if repo_id:
                 existing.repo_id = repo_id
             if task:
@@ -276,6 +284,41 @@ class ModelRegistry:
                 dirs_to_scan.append(p)
 
         added = 0
+        # First, auto-reconcile any curated model folders under models/<curated_key>/
+        curated_dirs: set[str] = set()
+        try:
+            from .hub import CURATED_MODELS
+            for cm in CURATED_MODELS:
+                cm_dir = (cfg.models_root / cm.key).resolve()
+                if cm_dir.is_dir():
+                    curated_dirs.add(os.path.normcase(str(cm_dir)))
+                    prim = cm_dir / cm.primary_file
+                    if prim.is_file():
+                        self.register(
+                            str(prim),
+                            key=cm.key,
+                            name=cm.name,
+                            source="huggingface",
+                            repo_id=cm.repo_id,
+                            task=cm.task,
+                            description=cm.description,
+                            tags=["huggingface", cm.task] if cm.task else ["huggingface"],
+                        )
+        except Exception:
+            pass
+
+        # Collect directories already owned by registered multi-file models under models/
+        models_root_norm = os.path.normcase(str(cfg.models_root.resolve()))
+        owned_dirs: set[str] = set(curated_dirs)
+        for e in self._entries.values():
+            if not e.model_path:
+                continue
+            ep = os.path.normcase(os.path.abspath(e.model_path))
+            if ep.startswith(models_root_norm + os.sep):
+                rel_first = ep[len(models_root_norm) + 1 :].split(os.sep, 1)[0]
+                if rel_first:
+                    owned_dirs.add(os.path.join(models_root_norm, rel_first))
+
         known_presets: dict[str, tuple[str, str, str, str]] = {
             "yunet.onnx": ("yunet", "YuNet 人脸检测", "face-detection", "OpenCV YuNet 轻量级人脸检测与五官关键点模型"),
             "vittrack.onnx": ("vittrack", "ViTTrack 目标跟踪", "object-tracking", "OpenCV ViTTrack 单目标视觉跟踪模型"),
@@ -286,6 +329,10 @@ class ModelRegistry:
             if not root.is_dir():
                 continue
             for dirpath, _dirnames, filenames in os.walk(root):
+                dp_norm = os.path.normcase(os.path.abspath(dirpath))
+                # Skip scanning inside already-owned multi-file model folders (prevents registering companion sub-graphs)
+                if any(dp_norm == od or dp_norm.startswith(od + os.sep) for od in owned_dirs):
+                    continue
                 for fn in filenames:
                     if not fn.lower().endswith(".onnx"):
                         continue

@@ -162,11 +162,11 @@ class StyleBertVits2JpUI(ModelUI):
                 "style_weight",
                 label="情感强度",
                 min_val=0.0,
-                max_val=1.5,
-                default=1.0,
-                step=0.1,
+                max_val=15.0,
+                default=5.0,
+                step=0.5,
                 fmt="%.1f",
-                tooltip="0.0 为中性，1.0 为标准情感，可调高至 1.5 增强情绪起伏",
+                tooltip="Style-Bert-VITS2 官方推荐 4.0 ~ 10.0（1.0 以下几乎无感；过高超过 12 可能略失真）",
             ),
             SteppedSlider(
                 "speed",
@@ -182,9 +182,9 @@ class StyleBertVits2JpUI(ModelUI):
                 label="抑扬变化",
                 min_val=0.0,
                 max_val=1.0,
-                default=0.2,
+                default=0.30,
                 step=0.05,
-                tooltip="SDP/DP 比例：越高语调起伏与节奏变化越丰富（推荐 0.2 ~ 0.4）",
+                tooltip="SDP/DP 比例：越高语调起伏与节奏变化越丰富（推荐 0.3 ~ 0.6）",
             ),
             SteppedSlider(
                 "noise",
@@ -194,6 +194,24 @@ class StyleBertVits2JpUI(ModelUI):
                 default=0.6,
                 step=0.05,
                 tooltip="控制声学采样自然度（推荐 0.5 ~ 0.65）",
+            ),
+            SteppedSlider(
+                "pitch_scale",
+                label="音高倍率",
+                min_val=0.75,
+                max_val=1.35,
+                default=1.00,
+                step=0.05,
+                tooltip="1.0 为原声；大于 1.0 声音变高变亮，小于 1.0 变低沉（非 1.0 时启用 WORLD 重合成）",
+            ),
+            SteppedSlider(
+                "intonation_scale",
+                label="语调起伏",
+                min_val=0.50,
+                max_val=2.00,
+                default=1.00,
+                step=0.10,
+                tooltip="1.0 为原声；大于 1.0 增强抑扬顿挫，小于 1.0 更平淡（非 1.0 时启用 WORLD 重合成）",
             ),
             Select(
                 "device",
@@ -288,6 +306,8 @@ class StyleBertVits2JpUI(ModelUI):
         speed = float(inputs["speed"])
         sdp_ratio = float(inputs["sdp_ratio"])
         noise = float(inputs["noise"])
+        pitch_scale = float(inputs.get("pitch_scale", 1.0))
+        intonation_scale = float(inputs.get("intonation_scale", 1.0))
         use_gpu = "GPU" in str(inputs["device"])
 
         ctx.report_progress(0.08, f"正在加载日语声库 {speaker_key} 与 DeBERTa-v2...")
@@ -359,6 +379,10 @@ class StyleBertVits2JpUI(ModelUI):
                 "sdp_ratio": np.asarray([sdp_ratio], dtype=np.float32),
             }
             out_wav = synth_sess.run(None, feeds)[0][0, 0].astype(np.float32)
+            if abs(pitch_scale - 1.0) > 1e-3 or abs(intonation_scale - 1.0) > 1e-3:
+                from hayakoe.voice import adjust_voice
+                _, out_wav = adjust_voice(sr, out_wav, pitch_scale=pitch_scale, intonation_scale=intonation_scale)
+                out_wav = np.asarray(out_wav, dtype=np.float32)
             audio_parts.append(out_wav)
             if idx + 1 < n_sent:
                 audio_parts.append(pause_samples)

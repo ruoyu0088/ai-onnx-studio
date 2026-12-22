@@ -358,12 +358,20 @@ class MultilineTextInput(InputWidget):
         default: str = "",
         hint: str = "",
         height: float = 110.0,
+        min_height: float = 64.0,
+        max_height: float = 520.0,
+        word_wrap: bool = True,
+        resizable: bool = True,
         tooltip: str = "",
     ) -> None:
         super().__init__(key, label, tooltip)
         self._val = str(default)
         self.hint = hint
-        self.height = height
+        self.height = float(height)
+        self.min_height = float(min_height)
+        self.max_height = float(max_height)
+        self.word_wrap = bool(word_wrap)
+        self.resizable = bool(resizable)
 
     def get_value(self) -> str:
         return self._val
@@ -376,9 +384,42 @@ class MultilineTextInput(InputWidget):
         imgui.text(self.label)
         if self.tooltip and imgui.is_item_hovered():
             kit_tooltip(self.tooltip)
-        c, nv = imgui.input_text_multiline("##in", self._val, imgui.ImVec2(-1.0, self.height))
+
+        flags = int(imgui.InputTextFlags_.word_wrap) if self.word_wrap else 0
+        c, nv = imgui.input_text_multiline("##in", self._val, imgui.ImVec2(-1.0, self.height), flags)
         if c:
             self._val = nv
+
+        if self.resizable:
+            # Subtle draggable resize grip right under the multiline box
+            p_min = imgui.get_cursor_screen_pos()
+            avail_w = max(60.0, imgui.get_content_region_avail().x)
+            grip_h = 8.0
+            imgui.invisible_button("##resize_h", imgui.ImVec2(avail_w, grip_h))
+            hovered = imgui.is_item_hovered()
+            active = imgui.is_item_active()
+            if hovered or active:
+                imgui.set_mouse_cursor(imgui.MouseCursor_.resize_ns)
+            if active:
+                dy = float(imgui.get_io().mouse_delta.y)
+                if dy != 0.0:
+                    self.height = _clamp(self.height + dy, self.min_height, self.max_height)
+            if hovered and not active:
+                kit_tooltip(f"上下拖动调节输入框高度（当前 {int(round(self.height))} px）")
+
+            th = current_theme()
+            dl = imgui.get_window_draw_list()
+            mid_x = p_min.x + avail_w * 0.5
+            mid_y = p_min.y + grip_h * 0.5
+            bar_w = 42.0 if (hovered or active) else 28.0
+            bar_col = th.accent if active else (with_alpha(th.accent, 0.85) if hovered else with_alpha(th.text_muted, 0.45))
+            dl.add_rect_filled(
+                imgui.ImVec2(mid_x - bar_w * 0.5, mid_y - 1.5),
+                imgui.ImVec2(mid_x + bar_w * 0.5, mid_y + 1.5),
+                u32(bar_col),
+                1.5,
+            )
+
         imgui.pop_id()
         return c
 

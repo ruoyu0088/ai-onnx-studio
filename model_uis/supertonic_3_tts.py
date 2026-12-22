@@ -199,7 +199,7 @@ class Supertonic3TtsUI(ModelUI):
         dur = samples.size / float(sr)
         ctx.report_progress(1.0, f"合成完成 ({dur:.2f}s，耗时 {elapsed:.2f}s)")
         return {
-            "audio": {"samples": samples, "sample_rate": sr},
+            "audio": (samples, sr),
             "info": {
                 "模型": "Supertonic-3 (99M Pure ONNX)",
                 "语种": lang_label,

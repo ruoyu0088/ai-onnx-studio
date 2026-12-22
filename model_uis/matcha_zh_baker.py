@@ -181,7 +181,7 @@ class MatchaZhBakerUI(ModelUI):
         dur = samples.size / float(sr)
         ctx.report_progress(1.0, f"合成完成 ({dur:.2f}s，耗时 {elapsed:.2f}s)")
         return {
-            "audio": {"samples": samples, "sample_rate": sr},
+            "audio": (samples, sr),
             "info": {
                 "模型": "Matcha-TTS Chinese Baker + Vocos 22kHz",
                 "采样率": f"{sr} Hz",

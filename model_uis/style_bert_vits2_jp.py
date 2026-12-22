@@ -374,7 +374,7 @@ class StyleBertVits2JpUI(ModelUI):
 
         ctx.report_progress(1.0, f"合成完成 ({dur:.2f}s，耗时 {elapsed:.2f}s)")
         return {
-            "audio": {"samples": wav, "sample_rate": sr},
+            "audio": (wav, sr),
             "info": {
                 "模型": f"Style-Bert-VITS2 JP-Extra ({speaker_key})",
                 "推理后端": used_prov,

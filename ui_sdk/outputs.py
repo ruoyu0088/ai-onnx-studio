@@ -662,6 +662,18 @@ class AudioOutput(OutputWidget):
         self._sel_e_slider.set_value(dur)
 
     def set_data(self, data: Any) -> None:
+        if isinstance(data, dict) and "samples" in data:
+            samples_raw = data.get("samples")
+            sr_raw = data.get("sample_rate", data.get("sr", 24000))
+            if samples_raw is not None:
+                self._samples = np.asarray(samples_raw, dtype=np.float32).ravel()
+                self._sr = max(8000, int(sr_raw or 24000))
+                self._has_data = len(self._samples) > 0
+                self._reset_view_and_selection()
+                self._status = f"{self._duration_s:.2f}s @ {self._sr}Hz" if self._has_data else ""
+                return
+            self.clear()
+            return
         if isinstance(data, tuple) and len(data) == 2:
             self._samples = np.asarray(data[0], dtype=np.float32).ravel()
             self._sr = max(8000, int(data[1]))

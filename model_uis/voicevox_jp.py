@@ -21,21 +21,20 @@ from ui_sdk import (
 )
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?\n])")
+_STYLE_ID_RE = re.compile(r"\[ID:(\d+)\]\s*$")
 
-# Curated preset voices included in 0.vvm + 3.vvm (normal/everyday voices first!)
-_VOICE_PRESETS: list[tuple[int, str]] = [
-    (2, "四国めたん · ノーマル (标准清晰女声) [ID:2]"),
-    (9, "波音リツ · ノーマル (成熟自然女声) [ID:9]"),
-    (8, "春日部つむぎ · ノーマル (明快日常女声) [ID:8]"),
-    (11, "玄野武宏 · ノーマル (自然日常男声) [ID:11]"),
-    (13, "青山龍星 · ノーマル (沉稳播音男声) [ID:13]"),
-    (12, "白上虎太郎 · ふつう (清爽青年男声) [ID:12]"),
-    (14, "冥鳴ひまり · ノーマル (温和知性女声) [ID:14]"),
-    (10, "雨晴はう · ノーマル (温柔轻声女声) [ID:10]"),
-    (3, "ずんだもん · ノーマル (人气活泼童声) [ID:3]"),
-    (0, "四国めたん · あまあま (甜美柔和) [ID:0]"),
-    (6, "四国めたん · ツンツン (干脆利落) [ID:6]"),
-    (4, "四国めたん · セクシー (低柔舒缓) [ID:4]"),
+# Fallback presets matching 0.vvm + 3.vvm when models/voicevox_jp is not yet downloaded
+_FALLBACK_PRESETS: list[tuple[int, str]] = [
+    (2, "四国めたん · ノーマル [ID:2]"),
+    (9, "波音リツ · ノーマル [ID:9]"),
+    (8, "春日部つむぎ · ノーマル [ID:8]"),
+    (10, "雨晴はう · ノーマル [ID:10]"),
+    (61, "中国うさぎ · ノーマル [ID:61]"),
+    (3, "ずんだもん · ノーマル [ID:3]"),
+    (0, "四国めたん · あまあま [ID:0]"),
+    (6, "四国めたん · ツンツン [ID:6]"),
+    (4, "四国めたん · セクシー [ID:4]"),
+    (65, "波音リツ · クイーン [ID:65]"),
 ]
 
 
@@ -50,6 +49,8 @@ def _find_voicevox_ort_dll(model_dir: str) -> str:
 
 def _find_vvm_files(model_dir: str) -> list[str]:
     """Find all .vvm voice model files in model_dir (sorted naturally)."""
+    if not model_dir or not os.path.isdir(model_dir):
+        return []
     found: list[str] = []
     for dirpath, _dirnames, filenames in os.walk(model_dir):
         for fn in filenames:
@@ -62,6 +63,47 @@ def _find_vvm_files(model_dir: str) -> list[str]:
 
     found.sort(key=_sort_key)
     return found
+
+
+def _discover_local_voice_options() -> list[str]:
+    """Read metas directly from all downloaded .vvm files so dropdown only lists real available voices."""
+    try:
+        from core.config import get_config
+        import voicevox_core.blocking as vb
+
+        vvm_dir = str(get_config().models_root / "voicevox_jp")
+        vvm_files = _find_vvm_files(vvm_dir)
+        if not vvm_files:
+            return [lbl for _, lbl in _FALLBACK_PRESETS]
+
+        seen: set[int] = set()
+        normal_items: list[tuple[int, str]] = []
+        other_items: list[tuple[int, str]] = []
+        for vp in vvm_files:
+            try:
+                with vb.VoiceModelFile.open(vp) as vm:
+                    for ch in vm.metas:
+                        for st in ch.styles:
+                            if str(st.type) not in ("talk", "streaming_talk"):
+                                continue
+                            sid = int(st.id)
+                            if sid in seen:
+                                continue
+                            seen.add(sid)
+                            lbl = f"{ch.name} · {st.name} [ID:{sid}]"
+                            if st.name in ("ノーマル", "ふつう"):
+                                normal_items.append((sid, lbl))
+                            else:
+                                other_items.append((sid, lbl))
+            except Exception:
+                continue
+
+        merged = normal_items + other_items
+        if merged:
+            return [lbl for _, lbl in merged]
+    except Exception:
+        pass
+    return [lbl for _, lbl in _FALLBACK_PRESETS]
 
 
 def _wav_bytes_to_f32(wav_bytes: bytes) -> tuple[np.ndarray, int]:
@@ -85,11 +127,12 @@ class VoicevoxJpUI(ModelUI):
     title = "VOICEVOX 日语标准离线配音 (ONNX)"
     description = (
         "日本本土最普及的离线日语语音合成引擎（VOICEVOX Core + OpenJTalk 专业重音词典），"
-        "发音平稳标准、无夸张怪异情绪，内置多位日常/播音成年男女声，并自动加载目录内所有 .vvm 声库。"
+        "发音平稳标准、无夸张怪异情绪，自动扫描并列出目录内所有 .vvm 声库（额外放入 .vvm 后点热重载即可刷新）。"
     )
     needs_ort_session = False
 
     def build_inputs(self):
+        voice_options = _discover_local_voice_options()
         return [
             MultilineTextInput(
                 "text",
@@ -103,10 +146,10 @@ class VoicevoxJpUI(ModelUI):
             ),
             Select(
                 "voice_preset",
-                label="预设声库",
-                options=[lbl for _, lbl in _VOICE_PRESETS],
+                label="声库选择",
+                options=voice_options,
                 default=0,
-                tooltip="内置 0.vvm + 3.vvm 的常用日常/播音男女声（前 7 个均为标准自然腔）",
+                tooltip="自动扫描 models/voicevox_jp/ 内所有 .vvm 声库（ノーマル/ふつう 标准日常腔排在最前）",
             ),
             SteppedSlider(
                 "custom_style_id",
@@ -116,7 +159,7 @@ class VoicevoxJpUI(ModelUI):
                 default=-1,
                 step=1,
                 is_int=True,
-                tooltip="-1 = 使用上方预设声库；如果你额外放了更多 .vvm 文件，可填对应 Style ID（见右侧输出列表）",
+                tooltip="-1 = 使用上方下拉框选中的声库；也可手动指定已加载的任意 Style ID",
             ),
             SteppedSlider(
                 "speed_scale",
@@ -218,7 +261,6 @@ class VoicevoxJpUI(ModelUI):
             with vb.VoiceModelFile.open(vp) as vm:
                 synth.load_voice_model(vm, on_existing="SKIP")
 
-        # Build style_id -> "角色 · 风格" map for all loaded talk styles
         style_map: dict[int, str] = {}
         for ch in synth.metas():
             for st in ch.styles:
@@ -235,7 +277,8 @@ class VoicevoxJpUI(ModelUI):
             raise ValueError("请输入要合成的日语文本")
 
         preset_lbl = str(inputs["voice_preset"])
-        preset_id = next((sid for sid, lbl in _VOICE_PRESETS if lbl == preset_lbl), 2)
+        m = _STYLE_ID_RE.search(preset_lbl)
+        preset_id = int(m.group(1)) if m else 2
         custom_id = int(inputs["custom_style_id"])
         style_id = custom_id if custom_id >= 0 else preset_id
 

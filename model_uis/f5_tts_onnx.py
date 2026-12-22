@@ -95,6 +95,53 @@ def _spoken_units(text: str) -> float:
     return max(1.0, units)
 
 
+def _split_text_chunks(text: str, max_units: float = 65.0) -> list[str]:
+    """Split long target text at sentence/clause punctuation so each chunk stays well under F5's 4096-frame limit."""
+    text = text.strip()
+    if _spoken_units(text) <= max_units:
+        return [text]
+
+    # Split at sentence-ending punctuation or newlines first
+    raw_sents = re.split(r"(?<=[。？！?!\n])", text)
+    pieces: list[str] = []
+    for s in raw_sents:
+        s = s.strip()
+        if not s:
+            continue
+        if _spoken_units(s) <= max_units:
+            pieces.append(s)
+        else:
+            # Further split very long sentences at commas/semicolons
+            sub_parts = re.split(r"(?<=[，、；：,;])", s)
+            for sp in sub_parts:
+                sp = sp.strip()
+                if not sp:
+                    continue
+                if _spoken_units(sp) <= max_units:
+                    pieces.append(sp)
+                else:
+                    # Hard fallback split by character count
+                    step = max(20, int(max_units * 0.8))
+                    for i in range(0, len(sp), step):
+                        frag = sp[i : i + step].strip()
+                        if frag:
+                            pieces.append(frag)
+
+    # Greedily pack adjacent short pieces up to max_units
+    chunks: list[str] = []
+    cur = ""
+    for p in pieces:
+        cand = (cur + (" " if cur and cur[-1].isascii() and p[0].isascii() else "") + p) if cur else p
+        if cur and _spoken_units(cand) > max_units:
+            chunks.append(cur)
+            cur = p
+        else:
+            cur = cand
+    if cur:
+        chunks.append(cur)
+    return chunks or [text]
+
+
 def _convert_char_to_pinyin(text_list: list[str], polyphone: bool = True) -> list[list[str]]:
     import jieba
     from pypinyin import Style, lazy_pinyin
@@ -173,7 +220,7 @@ class F5TTSOnnxUI(ModelUI):
                 label="合成文本",
                 default="大家好，欢迎使用 F5-TTS 本地声音克隆模型。它的语气停顿和呼吸感非常自然，接近真人说话。",
                 height=115.0,
-                tooltip="输入要合成的中文或英文文本（单次建议 15~80 字效果最稳）",
+                tooltip="输入要合成的中文或英文文本（支持长文自动按句分段合成并无缝拼接，突破单次 40 秒上限）",
             ),
             SteppedSlider(
                 "speed",
@@ -372,73 +419,107 @@ class F5TTSOnnxUI(ModelUI):
         audio_len = audio_i16.shape[-1]
 
         ref_units = _spoken_units(prompt_text)
-        gen_units = _spoken_units(target_text)
         ref_audio_len = audio_len // _HOP_LENGTH + 1
         ref_dur_s = audio_len / float(_MODEL_SR)
-        if target_dur > 0.3:
-            gen_frames = int(round(target_dur * _MODEL_SR / float(_HOP_LENGTH)))
-        else:
-            # F5-TTS tends to speak slightly brisker on short utterances; add gentle 1.08x breathing headroom
-            raw_frames = (ref_audio_len / ref_units) * gen_units * 1.08 / max(0.25, speed)
-            if gen_units < 10.0:
-                raw_frames *= 1.15
-            gen_frames = max(45, int(round(raw_frames)))
-        est_target_s = gen_frames * _HOP_LENGTH / float(_MODEL_SR)
-        max_duration = np.array([ref_audio_len + gen_frames], dtype=np.int64)
 
-        # Ensure subtle space/punctuation boundary between ref_text and target_text
-        sep = " " if (prompt_text[-1].isascii() and target_text[0].isascii()) else ""
-        pinyin_list = _convert_char_to_pinyin([prompt_text + sep + target_text])
-        text_ids = _list_str_to_idx(pinyin_list, vocab_map)
-        time_step = np.array([0], dtype=np.int32)
-
-        ctx.report_progress(0.18, "阶段 1/3: 声学特征预处理...")
-        noise, rope_cos_q, rope_sin_q, rope_cos_k, rope_sin_k, cat_mel_text, cat_mel_text_drop, ref_signal_len = sess_a.run(
-            out_a,
-            {in_a[0]: audio_i16, in_a[1]: text_ids, in_a[2]: max_duration},
-        )
-        ctx.check_cancelled()
+        # F5_Preprocess positional embedding max length is 4096 frames (~43.6s total = ref + gen).
+        # Auto-split long target_text into natural sentence chunks so it NEVER overflows 4096 frames!
+        max_total_frames = 3900
+        avail_gen_frames = max(200, max_total_frames - ref_audio_len)
+        max_chunk_units = min(70.0, max(18.0, (avail_gen_frames * 0.72 * max(0.25, speed)) / max(1.0, ref_audio_len / ref_units)))
+        chunks = [target_text] if target_dur > 0.3 else _split_text_chunks(target_text, max_units=max_chunk_units)
 
         active_prov = sess_b.get_providers()[0]
         dev_type = "cuda" if "CUDA" in active_prov else "cpu"
+        wav_parts: list[np.ndarray] = []
+        total_est_s = 0.0
+        n_chunks = len(chunks)
 
-        ort_inputs = [
-            ort.OrtValue.ortvalue_from_numpy(arr, dev_type, 0)
-            for arr in (noise, rope_cos_q, rope_sin_q, rope_cos_k, rope_sin_k, cat_mel_text, cat_mel_text_drop, time_step)
-        ]
-        io_binding = sess_b.io_binding()
-        for idx, ov in enumerate(ort_inputs):
-            io_binding.bind_ortvalue_input(name=in_b[idx], ortvalue=ov)
-        io_binding.bind_ortvalue_output(name=out_b[0], ortvalue=ort_inputs[0])
-        io_binding.bind_ortvalue_output(name=out_b[1], ortvalue=ort_inputs[-1])
-
-        for step_i in range(nfe_iters):
+        for ch_i, chunk_text in enumerate(chunks):
             ctx.check_cancelled()
-            ctx.report_progress(0.20 + 0.70 * (step_i / nfe_iters), f"阶段 2/3: DiT 流匹配迭代 {step_i + 1}/{nfe_iters}")
-            sess_b.run_with_iobinding(io_binding)
+            ort.set_seed(seed + ch_i)
+            gen_units = _spoken_units(chunk_text)
+            if target_dur > 0.3:
+                gen_frames = int(round(target_dur * _MODEL_SR / float(_HOP_LENGTH)))
+            else:
+                raw_frames = (ref_audio_len / ref_units) * gen_units * 1.08 / max(0.25, speed)
+                if gen_units < 10.0:
+                    raw_frames *= 1.15
+                gen_frames = max(45, int(round(raw_frames)))
 
-        noise_out = io_binding.get_outputs()[0].numpy()
-        ctx.check_cancelled()
+            # Hard safety cap strictly below 4096 to prevent /f5_text_embed/Gather out-of-bounds
+            gen_frames = min(gen_frames, max(60, 4080 - ref_audio_len))
+            total_est_s += gen_frames * _HOP_LENGTH / float(_MODEL_SR)
+            max_duration = np.array([ref_audio_len + gen_frames], dtype=np.int64)
 
-        ctx.report_progress(0.92, "阶段 3/3: Vocos 声码器波形解码...")
-        gen_sig = sess_c.run([out_c[0]], {in_c[0]: noise_out, in_c[1]: ref_signal_len})[0]
+            sep = " " if (prompt_text[-1].isascii() and chunk_text[0].isascii()) else ""
+            pinyin_list = _convert_char_to_pinyin([prompt_text + sep + chunk_text])
+            text_ids = _list_str_to_idx(pinyin_list, vocab_map)
+            time_step = np.array([0], dtype=np.int32)
+
+            p_base = 0.15 + 0.80 * (ch_i / max(1, n_chunks))
+            p_span = 0.80 / max(1, n_chunks)
+            tag_prefix = f"[第 {ch_i + 1}/{n_chunks} 段] " if n_chunks > 1 else ""
+            ctx.report_progress(p_base, f"{tag_prefix}声学特征预处理...")
+            noise, rope_cos_q, rope_sin_q, rope_cos_k, rope_sin_k, cat_mel_text, cat_mel_text_drop, ref_signal_len = sess_a.run(
+                out_a,
+                {in_a[0]: audio_i16, in_a[1]: text_ids, in_a[2]: max_duration},
+            )
+            ctx.check_cancelled()
+
+            ort_inputs = [
+                ort.OrtValue.ortvalue_from_numpy(arr, dev_type, 0)
+                for arr in (noise, rope_cos_q, rope_sin_q, rope_cos_k, rope_sin_k, cat_mel_text, cat_mel_text_drop, time_step)
+            ]
+            io_binding = sess_b.io_binding()
+            for idx, ov in enumerate(ort_inputs):
+                io_binding.bind_ortvalue_input(name=in_b[idx], ortvalue=ov)
+            io_binding.bind_ortvalue_output(name=out_b[0], ortvalue=ort_inputs[0])
+            io_binding.bind_ortvalue_output(name=out_b[1], ortvalue=ort_inputs[-1])
+
+            for step_i in range(nfe_iters):
+                ctx.check_cancelled()
+                ctx.report_progress(
+                    p_base + p_span * (0.08 + 0.82 * (step_i / nfe_iters)),
+                    f"{tag_prefix}DiT 流匹配迭代 {step_i + 1}/{nfe_iters}",
+                )
+                sess_b.run_with_iobinding(io_binding)
+
+            noise_out = io_binding.get_outputs()[0].numpy()
+            ctx.check_cancelled()
+
+            ctx.report_progress(p_base + p_span * 0.94, f"{tag_prefix}Vocos 声码器波形解码...")
+            gen_sig = sess_c.run([out_c[0]], {in_c[0]: noise_out, in_c[1]: ref_signal_len})[0]
+
+            part = np.asarray(gen_sig, dtype=np.float32).reshape(-1)
+            if len(part) > 0 and float(np.max(np.abs(part))) > 2.0:
+                part = part / 32768.0
+            part = np.clip(part, -1.0, 1.0)
+            wav_parts.append(part)
+
+        if len(wav_parts) == 1:
+            wav_out = wav_parts[0]
+        else:
+            gap = np.zeros(int(0.16 * _MODEL_SR), dtype=np.float32)
+            stitched: list[np.ndarray] = []
+            for idx_p, part in enumerate(wav_parts):
+                if idx_p > 0:
+                    stitched.append(gap)
+                stitched.append(part)
+            wav_out = np.concatenate(stitched)
+
         elapsed = time.perf_counter() - t0
-
-        wav_out = np.asarray(gen_sig, dtype=np.float32).reshape(-1)
-        # Convert int16-range output to [-1, 1] if decoder returns int16 scale
-        if len(wav_out) > 0 and float(np.max(np.abs(wav_out))) > 2.0:
-            wav_out = wav_out / 32768.0
-        wav_out = np.clip(wav_out, -1.0, 1.0)
         dur = len(wav_out) / float(_MODEL_SR)
 
         return {
             "audio": (wav_out, _MODEL_SR),
             "info": {
                 "推理后端": active_prov,
+                "自动分段数": n_chunks,
                 "参考人声时长": f"{ref_dur_s:.2f}s (约 {ref_units / max(0.1, ref_dur_s):.1f} 音节/秒)",
                 "参考文本来源": prompt_src,
                 "参考文本": prompt_text,
-                "估算目标时长": f"{est_target_s:.2f}s (语速倍率 {speed:.2f}x)",
+                "估算目标时长": f"{total_est_s:.2f}s (语速倍率 {speed:.2f}x)",
                 "合成音频时长": f"{dur:.2f}s",
                 "采样率": f"{_MODEL_SR} Hz",
                 "去噪步数": f"{nfe_iters} (NFE=32 固定步表)",

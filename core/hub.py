@@ -205,6 +205,21 @@ CURATED_MODELS: list[CuratedModel] = [
         tags=["audio", "tts", "english", "japanese", "multilingual", "fast"],
     ),
     CuratedModel(
+        key="voicevox_jp",
+        name="VOICEVOX 日语标准离线配音 (日常/播音男女声 · ONNX)",
+        repo_id="VOICEVOX/voicevox_vvm",
+        task="text-to-speech",
+        files=[
+            "https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.17.1/0.vvm",
+            "https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.17.1/3.vvm",
+            "https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.17.3/voicevox_onnxruntime-win-x64-1.17.3.tgz",
+        ],
+        primary_file="0.vvm",
+        size_hint="~135 MB",
+        description="日本本土最普及的离线日语 TTS 引擎，内置 OpenJTalk 专业重音词典与正常日常/播音成年男女声（四国めたん、波音リツ、玄野武宏、青山龍星、白上虎太郎、ずんだもん等），支持语速/音高/抑扬精准调节与疑问句自动升调。",
+        tags=["audio", "tts", "japanese", "fast"],
+    ),
+    CuratedModel(
         key="style_bert_vits2_jp",
         name="Style-Bert-VITS2 日语高自然度情感 TTS (日语最佳 · 44.1kHz ONNX)",
         repo_id="lemondouble/hayakoe",

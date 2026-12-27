@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from imgui_bundle import imgui
 from imgui_kit import (
+    CommandContext,
     CommandItem,
     CommandPalette,
     DesktopApp,
@@ -54,6 +56,21 @@ _TASK_ZH_LABELS: dict[str, str] = {
 def _task_zh_label(task: str) -> str:
     key = (task or "").strip().lower()
     return _TASK_ZH_LABELS.get(key, key or "模型")
+
+
+def _args_hint_for_task(task: str) -> str:
+    key = (task or "").strip().lower()
+    if key == "text-to-speech":
+        return "可选：输入待合成文本或参考音频路径，留空则自动读取剪贴板"
+    if key in ("automatic-speech-recognition", "asr", "speaker-diarization", "speaker-diarization-asr", "speaker-embedding"):
+        return "可选：输入音频/视频文件路径，留空则自动读取剪贴板路径"
+    if key == "watermark-removal":
+        return "可选：输入图片或文件夹路径，留空则自动读取剪贴板"
+    if key in ("ocr", "object-detection", "face-detection", "image-to-image", "face-restoration", "image-to-svg", "image-segmentation", "image-classification", "depth-estimation"):
+        return "可选：输入图片路径，留空则自动读取剪贴板图片或路径"
+    if key == "object-tracking":
+        return "可选：输入视频或图片路径，留空则自动读取剪贴板"
+    return "可选：直接输入待处理文本或文件路径，留空则读取剪贴板"
 
 
 class AIOnnxStudioApp(DesktopApp):
@@ -197,8 +214,17 @@ class AIOnnxStudioApp(DesktopApp):
             width=660.0,
             max_height=440.0,
         )
+        self._sync_palette_commands(sync_bus=False)
+        project_root = Path(__file__).resolve().parent.parent
+        self.bind_command_palette(
+            self.palette,
+            expose_external=True,
+            launch_argv=[sys.executable, str(project_root / "main.py")],
+            cwd=str(project_root),
+            app_name="AI ONNX Studio",
+        )
 
-    def _sync_palette_commands(self) -> None:
+    def _sync_palette_commands(self, *, sync_bus: bool = True) -> None:
         models = [m for m in get_registry().list_models() if m.exists or m.is_pipeline]
         cur_key = self.playground.entry.key if self.playground.entry is not None else ""
         sig = (tuple(m.key for m in models), cur_key)
@@ -228,13 +254,18 @@ class AIOnnxStudioApp(DesktopApp):
                 CommandItem(
                     id=f"model:{m.key}",
                     title=title,
-                    action=lambda entry=m: self.open_model_in_playground(entry),
+                    action=lambda ctx, entry=m: self.open_model_in_playground(entry, cmd_ctx=ctx),
                     category=cat,
                     shortcut=badge,
                     keywords=kw,
+                    expose_external=True,
+                    accepts_args=True,
+                    args_hint=_args_hint_for_task(m.task),
                 )
             )
         self.palette.commands = model_cmds + self._base_commands
+        if sync_bus:
+            self.sync_external_commands()
 
     def open_command_palette(self) -> None:
         self._sync_palette_commands()
@@ -288,12 +319,15 @@ class AIOnnxStudioApp(DesktopApp):
     def log(self, msg: str, level: str = "info") -> None:
         self.console.append(msg, level)  # type: ignore[arg-type]
 
-    def open_model_in_playground(self, entry: ModelEntry) -> None:
+    def open_model_in_playground(self, entry: ModelEntry, *, cmd_ctx: CommandContext | None = None) -> None:
         self.tabs.select("playground")
-        self.playground.load_model(entry)
+        self.playground.load_model(entry, cmd_ctx=cmd_ctx)
 
     def on_post_init(self) -> None:
         self.log(f"AI ONNX Studio 启动完成 | 可用 Provider: {self._rt.available_providers}", "ok")
+        self._sync_palette_commands(sync_bus=True)
+        if self.dispatch_pending_external_command():
+            return
         models = get_registry().list_models()
         if models:
             # Prefer loading a model with custom UI first (e.g. yunet) so the user sees a rich UI immediately

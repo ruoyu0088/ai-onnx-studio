@@ -110,3 +110,47 @@ def import_preset_file(path: str) -> tuple[str, dict[str, Any]]:
         # Also support plain key->value dict JSON
         values = data
     return str(data.get("model_key", "")), dict(values)
+
+
+_RECENT_AUDIO_FILE = PRESETS_DIR / "_recent_audio.json"
+_RECENT_AUDIO_CACHE: list[str] | None = None
+
+
+def list_recent_audio(max_items: int = 20) -> list[str]:
+    """Return recently used existing audio file paths (newest first)."""
+    global _RECENT_AUDIO_CACHE
+    if _RECENT_AUDIO_CACHE is None:
+        items: list[str] = []
+        if _RECENT_AUDIO_FILE.is_file():
+            try:
+                raw = json.loads(_RECENT_AUDIO_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    items = [str(p) for p in raw if isinstance(p, str) and Path(p).is_file()]
+            except Exception:
+                items = []
+        _RECENT_AUDIO_CACHE = items
+    return list(_RECENT_AUDIO_CACHE[:max_items])
+
+
+def record_recent_audio(path: str, max_items: int = 20) -> None:
+    """Record a loaded audio file path at the front of the recent audio history."""
+    global _RECENT_AUDIO_CACHE
+    if not path:
+        return
+    try:
+        norm = str(Path(path).resolve())
+    except Exception:
+        norm = str(path)
+    if not Path(norm).is_file():
+        return
+    cur = list_recent_audio(max_items * 2)
+    low_norm = norm.lower()
+    cur = [p for p in cur if p.lower() != low_norm and Path(p).is_file()]
+    cur.insert(0, norm)
+    cur = cur[:max_items]
+    _RECENT_AUDIO_CACHE = cur
+    try:
+        PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+        _RECENT_AUDIO_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass

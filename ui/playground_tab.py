@@ -109,6 +109,7 @@ class PlaygroundTab:
 
         # Preset popup state
         self._preset_name_input: str = ""
+        self._pending_external_ctx: tuple[int, Any] | None = None
 
         # AI Custom UI Generator Modal state
         self._ai_modal_open_req: bool = False
@@ -118,9 +119,22 @@ class PlaygroundTab:
         self._ai_status_is_err: bool = False
         self._ai_editor = CodeEditor("##ai_ui_editor", text="", language="Python", show_toolbar=True)
 
-    def load_model(self, entry: ModelEntry, *, force_auto: bool = False) -> None:
+    def load_model(self, entry: ModelEntry, *, force_auto: bool = False, cmd_ctx: Any = None) -> None:
+        # Fast path: if already on this model and not loading, directly apply external input
+        if (
+            not force_auto
+            and not self.loading_model
+            and self.entry is not None
+            and self.entry.key == entry.key
+            and self.model_ui is not None
+        ):
+            if cmd_ctx is not None:
+                self._apply_external_command_input(cmd_ctx)
+            return
+
         self._load_gen += 1
         gen = self._load_gen
+        self._pending_external_ctx = (gen, cmd_ctx) if cmd_ctx is not None else None
 
         if entry.is_pipeline:
             spec = ModelSpec(model_path="", description=entry.description)
@@ -174,6 +188,7 @@ class PlaygroundTab:
                 self.model_ui = res.ui
                 self.is_custom_ui = True
                 self._auto_restore_last_preset()
+                self._post_model_ui_ready()
                 self.app.log(f"已加载专属 UI 脚本: {res.source_path}", "ok")
                 self.app.toast(f"已加载「{entry.name}」(专属 UI)", "ok")
                 return
@@ -186,9 +201,171 @@ class PlaygroundTab:
         self.model_ui.ensure_built()
         self.is_custom_ui = False
         self._auto_restore_last_preset()
+        self._post_model_ui_ready()
         self.app.log(f"已使用自动生成 UI 加载: {entry.name}", "ok")
         if not self.ui_error:
             self.app.toast(f"已加载「{entry.name}」(自动 UI)", "info")
+
+    def _post_model_ui_ready(self) -> None:
+        """Finalize UI state after preset restore: default reference voice + external CommandBus payload."""
+        self._ensure_default_ref_audio()
+        pending = self._pending_external_ctx
+        if pending is not None:
+            gen, cmd_ctx = pending
+            self._pending_external_ctx = None
+            if gen == self._load_gen and cmd_ctx is not None:
+                self._apply_external_command_input(cmd_ctx)
+
+    def _ensure_default_ref_audio(self) -> None:
+        """For voice-cloning models with an empty reference AudioInput, pre-fill the most recent reference audio."""
+        if self.model_ui is None:
+            return
+        recent = preset_store.list_recent_audio(1)
+        if not recent:
+            return
+        for w in self.model_ui.inputs:
+            if type(w).__name__ != "AudioInput":
+                continue
+            key_low = w.key.lower()
+            lbl = w.label or ""
+            if key_low in ("prompt_audio", "ref_audio", "reference_audio") or "参考" in lbl:
+                has_audio = bool(getattr(w, "_path", "")) or getattr(w, "_samples", None) is not None or bool(getattr(w, "_loading", False))
+                if not has_audio:
+                    w.set_value(recent[0])
+                break
+
+    @staticmethod
+    def _classify_path(raw: str) -> tuple[str, str] | None:
+        import os
+
+        cand = raw.strip().strip('"').strip("'").strip()
+        if not cand or "\n" in cand or "\r" in cand or len(cand) > 512:
+            return None
+        if os.path.isdir(cand):
+            return ("folder_path", cand)
+        if os.path.isfile(cand):
+            low = cand.lower()
+            if low.endswith((".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff")):
+                return ("image_path", cand)
+            if low.endswith((".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".wmv")):
+                return ("video_path", cand)
+            if low.endswith((".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac", ".pcm")):
+                return ("audio_path", cand)
+            return ("file_path", cand)
+        return None
+
+    def _read_external_payload(self, raw_args: str) -> tuple[str, Any]:
+        """Resolve external command args first; if empty, inspect system clipboard (image / files / text)."""
+        import os
+
+        arg_str = (raw_args or "").strip()
+        if arg_str:
+            classified = self._classify_path(arg_str)
+            if classified is not None:
+                return classified
+            return ("text", arg_str)
+
+        # Fallback to system clipboard: image or Explorer file list (CF_HDROP)
+        try:
+            from PIL import Image, ImageGrab
+
+            grabbed = ImageGrab.grabclipboard()
+            if isinstance(grabbed, Image.Image):
+                if grabbed.mode in ("RGBA", "LA") or (grabbed.mode == "P" and "transparency" in grabbed.info):
+                    rgba = grabbed.convert("RGBA")
+                    bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                    rgb = np.array(Image.alpha_composite(bg, rgba).convert("RGB"), dtype=np.uint8)
+                else:
+                    rgb = np.array(grabbed.convert("RGB"), dtype=np.uint8)
+                return ("image_rgb", rgb)
+            if isinstance(grabbed, list):
+                for item in grabbed:
+                    if isinstance(item, str) and os.path.exists(item):
+                        classified = self._classify_path(item)
+                        if classified is not None:
+                            return classified
+        except Exception:
+            pass
+
+        # Fallback to clipboard text
+        try:
+            clip_txt = (imgui.get_clipboard_text() or "").strip()
+        except Exception:
+            clip_txt = ""
+        if clip_txt:
+            classified = self._classify_path(clip_txt)
+            if classified is not None:
+                return classified
+            return ("text", clip_txt)
+
+        return ("none", None)
+
+    def _apply_external_command_input(self, cmd_ctx: Any) -> None:
+        """Auto-populate matching input widget when triggered externally (e.g. KeyDeck Launcher)."""
+        if self.model_ui is None or getattr(cmd_ctx, "source", "internal") != "external":
+            return
+
+        kind, payload = self._read_external_payload(str(getattr(cmd_ctx, "args", "") or ""))
+        if kind == "none" or payload is None:
+            return
+
+        inputs = self.model_ui.inputs
+        loaded_desc = ""
+
+        if kind in ("image_rgb", "image_path"):
+            for w in inputs:
+                tname = type(w).__name__
+                if tname in ("ImageInput", "ImagePointInput", "ImageMaskPaintInput", "VideoFrameInput"):
+                    w.set_value(payload)
+                    loaded_desc = "图片" if kind == "image_rgb" else "图片文件"
+                    break
+                if tname == "ImageBoxInput":
+                    w.set_value({"image": payload})
+                    loaded_desc = "图片" if kind == "image_rgb" else "图片文件"
+                    break
+        elif kind == "video_path":
+            for w in inputs:
+                if type(w).__name__ == "VideoFrameInput":
+                    w.set_value(payload)
+                    loaded_desc = "视频文件"
+                    break
+            if not loaded_desc:
+                for w in inputs:
+                    if type(w).__name__ == "AudioInput":
+                        w.set_value(payload)
+                        loaded_desc = "视频音轨"
+                        break
+        elif kind == "audio_path":
+            for w in inputs:
+                if type(w).__name__ == "AudioInput":
+                    w.set_value(payload)
+                    loaded_desc = "音频文件"
+                    break
+        elif kind == "folder_path":
+            for w in inputs:
+                if type(w).__name__ == "FileInput" and getattr(getattr(w, "_picker", None), "mode", "") == "folder":
+                    w.set_value(payload)
+                    loaded_desc = "文件夹"
+                    break
+        elif kind == "file_path":
+            for w in inputs:
+                if type(w).__name__ == "FileInput":
+                    w.set_value(payload)
+                    loaded_desc = "文件"
+                    break
+        elif kind == "text":
+            # Prefer MultilineTextInput (e.g. TTS target_text) over TextInput (e.g. prompt_text)
+            target = next((w for w in inputs if type(w).__name__ == "MultilineTextInput"), None)
+            if target is None:
+                target = next((w for w in inputs if type(w).__name__ == "TextInput"), None)
+            if target is not None:
+                target.set_value(str(payload))
+                loaded_desc = "文本"
+
+        if loaded_desc:
+            src_lbl = "外部参数" if str(getattr(cmd_ctx, "args", "") or "").strip() else "剪贴板"
+            self.app.log(f"已从{src_lbl}自动载入{loaded_desc}到当前模型输入区", "info")
+            self.app.toast(f"已从{src_lbl}载入{loaded_desc}（按 Ctrl+Enter 运行）", "info")
 
     def open_ai_modal(self) -> None:
         if self.entry is None or self.spec is None:

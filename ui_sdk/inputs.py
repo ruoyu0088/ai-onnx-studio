@@ -1805,6 +1805,12 @@ class AudioInput(InputWidget):
             arr, path, st = loaded
             self._samples = arr
             self._path = path
+            if path and os.path.isfile(path):
+                try:
+                    from core.presets import record_recent_audio
+                    record_recent_audio(path)
+                except Exception:
+                    pass
             self._reset_view_and_selection()
             self._status = st
             psel = getattr(self, "_pending_preset_sel", None)
@@ -1864,6 +1870,35 @@ class AudioInput(InputWidget):
                     with danger_button(th):
                         if imgui.button(f"停止试听 ({self._fmt_sec(cur_s)})###aud_play_toggle"):
                             self._stop_playback()
+
+            # Row 1.5: Recent reference audio quick switcher
+            try:
+                from core.presets import list_recent_audio
+                recent_list = list_recent_audio()
+            except Exception:
+                recent_list = []
+            if recent_list:
+                avail_w = max(160.0, imgui.get_content_region_avail().x)
+                imgui.align_text_to_frame_padding()
+                imgui.text_colored(th.text_muted, "历史参考:")
+                if imgui.is_item_hovered():
+                    kit_tooltip("快速切换之前使用过的参考音频（自动记住最近使用的文件）")
+                imgui.same_line()
+                imgui.set_next_item_width(max(120.0, avail_w - 72.0))
+                cur_preview = os.path.basename(self._path) if self._path else "选择最近使用过的音频..."
+                if imgui.begin_combo("##recent_audio_cmb", cur_preview):
+                    cur_low = self._path.lower() if self._path else ""
+                    for r_idx, rp in enumerate(recent_list):
+                        is_sel = bool(cur_low and rp.lower() == cur_low)
+                        lbl = f"{os.path.basename(rp)}##ra_{r_idx}"
+                        if imgui.selectable(lbl, is_sel)[0]:
+                            self._load_audio_file(rp)
+                            changed = True
+                        if imgui.is_item_hovered():
+                            kit_tooltip(rp)
+                        if is_sel:
+                            imgui.set_item_default_focus()
+                    imgui.end_combo()
 
             # Row 2: Waveform zoom & selection toolbar
             dur = self._duration_s

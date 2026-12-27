@@ -53,45 +53,45 @@ _TASK_ZH_LABELS: dict[str, str] = {
     "watermark-removal": "去水印",
 }
 
-# Concise bilingual (Chinese + English) command titles for Ctrl+K & external launchers (e.g. KeyDeck)
-_SHORT_MODEL_TITLES: dict[str, str] = {
-    "paddleocr_v5_mobile": "极速文字识别 · PaddleOCR v5 Mobile",
-    "paddleocr_v5_server": "高精度文字识别 · PaddleOCR v5 Server",
-    "matcha_zh_baker": "中文朗读 · Matcha-TTS",
-    "supertonic_3_tts": "英日多语朗读 · Supertonic-3",
-    "voicevox_jp": "日语标准配音 · VOICEVOX",
-    "style_bert_vits2_jp": "日语情感配音 · Style-Bert-VITS2",
-    "f5_tts_onnx": "高自然声音克隆 · F5-TTS",
-    "zipvoice_zh_en": "极速声音克隆 · ZipVoice",
-    "kokoro_v1_1": "多音色朗读 · Kokoro v1.1",
-    "chatterbox_multilingual": "多语情感克隆 · Chatterbox",
-    "indextts_2_5": "工业声音克隆 · IndexTTS",
-    "whisper_turbo": "高精度语音识别 · Whisper Turbo",
-    "whisper_small": "轻量语音识别 · Whisper Small",
-    "sensevoice_small": "极速中日语识别 · SenseVoice",
-    "paraformer_asr": "中文离线识别 · Paraformer",
-    "meeting_diarization_asr": "会议分离识别 · Meeting ASR",
-    "pyannote_seg_3": "说话人切分 · Pyannote 3.0",
-    "speaker_campplus": "中文声纹提取 · CAM++",
-    "speaker_titanet": "多语声纹提取 · TitaNet",
-    "florence2_base_ft": "看图找物/描述 · Florence-2",
-    "yunet": "人脸检测 · YuNet",
-    "vittrack": "视频目标跟踪 · ViTTrack",
-    "detr_resnet50": "通用目标检测 · DETR",
-    "rmbg_1_4": "智能抠图 · RMBG-1.4",
-    "lama_inpaint": "去水印/修复 · LaMa",
-    "multi_image_watermark_remove": "多图去平铺水印 · DeWatermark",
-    "gfpgan_v1_4": "模糊人脸修复 · GFPGAN",
-    "swin2sr_realworld_x4": "画质修复 4x · Swin2SR",
-    "swin2sr_classical_x2": "高清锐化 2x · Swin2SR",
-    "realesrgan_x4": "照片超分 4x · Real-ESRGAN",
-    "image_to_svg_pipeline": "抠图转矢量 · VTracer SVG",
-    "starvector_1b_svg": "AI 图像转矢量 · StarVector",
-    "omnisvg_4b_svg": "AI 图像转矢量 · OmniSVG",
-    "unlimited_svg": "AI 图像转矢量 · Unlimited-SVG",
-    "mobilenetv4_small": "图像分类 · MobileNetV4",
-    "depth_anything_v2_small": "单目深度估计 · Depth Anything",
-    "bge_small_zh": "中文文本向量 · BGE-Small",
+# Concise bilingual (Chinese + English) command titles & search aliases for Ctrl+K and external launchers (KeyDeck)
+_SHORT_MODEL_META: dict[str, tuple[str, str]] = {
+    "paddleocr_v5_mobile": ("极速文字识别 · Fast OCR (PaddleOCR v5)", "ocr text chinese english japanese fast mobile rapidocr"),
+    "paddleocr_v5_server": ("高精度文字识别 · Accurate OCR (PaddleOCR v5)", "ocr text chinese english japanese server high accuracy rapidocr"),
+    "matcha_zh_baker": ("中文朗读 · Chinese TTS (Matcha)", "chinese mandarin zh cn tts speech synthesis baker fast"),
+    "supertonic_3_tts": ("英日多语朗读 · English/JP TTS (Supertonic-3)", "english japanese korean multilingual en ja tts speech fast"),
+    "voicevox_jp": ("日语标准配音 · Japanese TTS (VOICEVOX)", "japanese ja jp tts speech voicevox"),
+    "style_bert_vits2_jp": ("日语情感配音 · Japanese Emotion TTS (SBV2)", "japanese ja jp tts emotion style bert vits2 hayakoe"),
+    "f5_tts_onnx": ("高自然声音克隆 · Chinese/EN Voice Clone (F5-TTS)", "chinese english zh en tts voice clone cloning f5"),
+    "zipvoice_zh_en": ("极速声音克隆 · Fast Voice Clone (ZipVoice)", "chinese english zh en tts voice clone fast zipvoice"),
+    "kokoro_v1_1": ("多音色朗读 · Multilingual TTS (Kokoro)", "chinese english multilingual zh en tts kokoro"),
+    "chatterbox_multilingual": ("多语情感克隆 · Multilingual Voice Clone (Chatterbox)", "chinese english japanese multilingual tts voice clone emotion"),
+    "indextts_2_5": ("工业声音克隆 · Pro Voice Clone (IndexTTS)", "chinese english japanese tts voice clone indextts"),
+    "whisper_turbo": ("高精度语音识别 · Accurate ASR (Whisper Turbo)", "asr stt speech to text transcribe japanese chinese english whisper turbo"),
+    "whisper_small": ("轻量语音识别 · Fast ASR (Whisper Small)", "asr stt speech to text transcribe japanese chinese english whisper small"),
+    "sensevoice_small": ("极速中日语识别 · Fast ZH/JP ASR (SenseVoice)", "asr stt speech to text chinese japanese sensevoice fast"),
+    "paraformer_asr": ("中文离线识别 · Chinese ASR (Paraformer)", "asr stt speech to text chinese mandarin paraformer"),
+    "meeting_diarization_asr": ("会议分离识别 · Meeting Diarization ASR", "meeting speaker diarization asr transcribe chinese japanese"),
+    "pyannote_seg_3": ("说话人切分 · Speaker Segmentation (Pyannote)", "speaker diarization segmentation pyannote"),
+    "speaker_campplus": ("中文声纹提取 · Chinese Speaker Embed (CAM++)", "speaker embedding voiceprint chinese campplus"),
+    "speaker_titanet": ("多语声纹提取 · Speaker Embed (TitaNet)", "speaker embedding voiceprint multilingual japanese titanet"),
+    "florence2_base_ft": ("看图找物/描述 · Vision OD & Caption (Florence-2)", "vision object detection od caption ocr grounding florence"),
+    "yunet": ("人脸检测 · Face Detect (YuNet)", "face detection keypoints yunet"),
+    "vittrack": ("视频目标跟踪 · Video Object Track (ViTTrack)", "video object tracking tracker vittrack"),
+    "detr_resnet50": ("通用目标检测 · Object Detect (DETR)", "object detection coco detr"),
+    "rmbg_1_4": ("智能抠图 · Remove Background (RMBG-1.4)", "remove bg background matting cutout segment rmbg"),
+    "lama_inpaint": ("去水印/修复 · Inpaint & Watermark (LaMa)", "inpaint watermark remove eraser lama"),
+    "multi_image_watermark_remove": ("多图去平铺水印 · Batch Watermark Remove", "watermark remove tiled batch dewatermark"),
+    "gfpgan_v1_4": ("模糊人脸修复 · Face Restore (GFPGAN)", "face restoration enhance deblur old photo gfpgan"),
+    "swin2sr_realworld_x4": ("画质修复 4x · Upscale & Restore 4x (Swin2SR)", "super resolution upscale restore 4x swin2sr"),
+    "swin2sr_classical_x2": ("高清锐化 2x · Upscale 2x (Swin2SR)", "super resolution upscale sharpen 2x swin2sr"),
+    "realesrgan_x4": ("照片超分 4x · Photo Upscale 4x (Real-ESRGAN)", "super resolution upscale photo 4x realesrgan"),
+    "image_to_svg_pipeline": ("抠图转矢量 · Image to SVG (VTracer)", "image to svg vector trace vtracer"),
+    "starvector_1b_svg": ("AI 图像转矢量 · Image to SVG (StarVector)", "image to svg vector ai starvector"),
+    "omnisvg_4b_svg": ("AI 图像转矢量 · Image to SVG (OmniSVG)", "image to svg vector ai omnisvg"),
+    "unlimited_svg": ("AI 图像转矢量 · Image to SVG (Unlimited-SVG)", "image to svg vector ai unlimited svg"),
+    "mobilenetv4_small": ("图像分类 · Image Classify (MobileNetV4)", "image classification classify mobilenet"),
+    "depth_anything_v2_small": ("单目深度估计 · Depth Estimation (Depth Anything)", "depth estimation map heatmap depth anything"),
+    "bge_small_zh": ("中文文本向量 · Chinese Embedding (BGE)", "text embedding vector chinese bge"),
 }
 
 # Internal companion sub-graph keys (not standalone user-facing models) to hide from CommandPalette
@@ -107,11 +107,12 @@ _HIDDEN_SUBGRAPH_KEYS: set[str] = {
 }
 
 
-def _short_command_title(entry: ModelEntry) -> str:
-    if entry.key in _SHORT_MODEL_TITLES:
-        return _SHORT_MODEL_TITLES[entry.key]
+def _short_command_meta(entry: ModelEntry) -> tuple[str, str]:
+    if entry.key in _SHORT_MODEL_META:
+        return _SHORT_MODEL_META[entry.key]
     name = (entry.name or entry.key).strip()
-    return (name[:32] + "…") if len(name) > 34 else name
+    title = (name[:36] + "…") if len(name) > 38 else name
+    return title, ""
 
 
 def _task_zh_label(task: str) -> str:
@@ -302,13 +303,14 @@ class AIOnnxStudioApp(DesktopApp):
             is_cur = m.key == cur_key
             cat = "管线" if m.is_pipeline else _task_zh_label(m.task)
             badge = "当前" if is_cur else ("专属UI" if m.has_custom_ui else "自动UI")
-            short_title = _short_command_title(m)
+            short_title, extra_kw = _short_command_meta(m)
             title = f"★ {short_title}" if is_cur else short_title
             kw = " ".join(
                 part
                 for part in (
                     m.key,
                     short_title,
+                    extra_kw,
                     m.name,
                     m.task,
                     _task_zh_label(m.task),

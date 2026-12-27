@@ -30,6 +30,7 @@ from .playground_tab import PlaygroundTab
 
 
 _TASK_ZH_LABELS: dict[str, str] = {
+    "ocr": "文字识别 (OCR)",
     "text-to-speech": "语音合成",
     "automatic-speech-recognition": "语音识别",
     "asr": "语音识别",

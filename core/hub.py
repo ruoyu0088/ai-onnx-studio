@@ -78,6 +78,36 @@ class DownloadTask:
 # Classic lightweight ONNX models hosted directly on Hugging Face / GitHub Releases for one-click testing
 CURATED_MODELS: list[CuratedModel] = [
     CuratedModel(
+        key="paddleocr_v5_mobile",
+        name="PaddleOCR v5 极速版 (中/英/日/繁 OCR · Mobile ONNX)",
+        repo_id="RapidAI/RapidOCR",
+        task="ocr",
+        files=[
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/cls/ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx",
+        ],
+        primary_file="ch_PP-OCRv5_rec_mobile.onnx",
+        size_hint="~22 MB",
+        description="百度飞桨最新 PP-OCRv5 轻量 ONNX 版（检测 + 方向分类 + 识别），单模型原生通吃简体中文、繁体中文、英文、日语及手写体，极速轻量，支持框选联动表格与一键复制全文。",
+        tags=["vision", "ocr", "paddleocr", "chinese", "japanese", "english", "fast"],
+    ),
+    CuratedModel(
+        key="paddleocr_v5_server",
+        name="PaddleOCR v5 高精度版 (中/英/日/复杂排版 OCR · Server ONNX)",
+        repo_id="RapidAI/RapidOCR",
+        task="ocr",
+        files=[
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_server.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/cls/ch_PP-LCNet_x1_0_textline_ori_cls_server.onnx",
+            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_server.onnx",
+        ],
+        primary_file="ch_PP-OCRv5_rec_server.onnx",
+        size_hint="~172 MB",
+        description="百度飞桨 PP-OCRv5 服务端高精度 ONNX 版（Server 检测 + 方向分类 + Server 识别），擅长密集文档、小字、倾斜拍摄、票据截图及中/英/日混合排版，支持 RTX GPU (CUDA) 加速。",
+        tags=["vision", "ocr", "paddleocr", "chinese", "japanese", "english"],
+    ),
+    CuratedModel(
         key="florence2_base_ft",
         name="Florence-2 Base-FT 微软全能看图找物/描述/OCR (ONNX FP16)",
         repo_id="onnx-community/Florence-2-base-ft",

@@ -29,6 +29,32 @@ from .library_tab import LibraryTab
 from .playground_tab import PlaygroundTab
 
 
+_TASK_ZH_LABELS: dict[str, str] = {
+    "text-to-speech": "语音合成",
+    "automatic-speech-recognition": "语音识别",
+    "asr": "语音识别",
+    "speaker-diarization": "说话人分离",
+    "speaker-diarization-asr": "会议分离识别",
+    "speaker-embedding": "声纹提取",
+    "object-detection": "目标检测",
+    "face-detection": "人脸检测",
+    "object-tracking": "目标跟踪",
+    "image-to-image": "图像修复/超分",
+    "face-restoration": "人脸修复",
+    "image-to-svg": "图像转矢量",
+    "image-segmentation": "抠图/分割",
+    "image-classification": "图像分类",
+    "depth-estimation": "深度估计",
+    "feature-extraction": "文本向量",
+    "watermark-removal": "去水印",
+}
+
+
+def _task_zh_label(task: str) -> str:
+    key = (task or "").strip().lower()
+    return _TASK_ZH_LABELS.get(key, key or "模型")
+
+
 class AIOnnxStudioApp(DesktopApp):
     def __init__(self) -> None:
         cfg = get_config()
@@ -147,23 +173,71 @@ class AIOnnxStudioApp(DesktopApp):
             ],
         )
 
+        self._base_commands: list[CommandItem] = [
+            CommandItem("run", "运行当前模型推理", self.playground.trigger_run, category="游乐场", shortcut="Ctrl+Enter", keywords="run infer tuili yunxing"),
+            CommandItem("ai_ui", "打开 AI 定制 UI 窗口", self._open_ai_codegen, category="AI 定制", keywords="ai custom ui dingzhi"),
+            CommandItem("copy_p", "复制当前模型 AI 提示词", self.playground.copy_prompt_shortcut, category="AI 定制", shortcut="Ctrl+Shift+C", keywords="prompt tishici"),
+            CommandItem("copy_cfg", "复制当前界面所有控件参数 (JSON)", self.playground.copy_widget_settings, category="调试", keywords="copy config json canshu"),
+            CommandItem("exp_cfg", "导出当前模型参数设置到 JSON 文件", self.playground.export_settings_to_file, category="预设", keywords="export preset daochu"),
+            CommandItem("imp_cfg", "从 JSON 文件导入模型参数设置", self.playground.import_settings_from_file, category="预设", keywords="import preset daoru"),
+            CommandItem("rst_cfg", "恢复当前模型默认参数设置", self.playground.reset_default_settings, category="预设", keywords="reset default huifu"),
+            CommandItem("tab_pg", "切换到模型游乐场", lambda: self.tabs.select("playground"), category="导航", keywords="playground youlechang"),
+            CommandItem("tab_hub", "切换到模型探索 (Hugging Face)", lambda: self.tabs.select("hub"), category="导航", keywords="hub download xiazai hf"),
+            CommandItem("tab_lib", "切换到本地模型库", lambda: self.tabs.select("library"), category="导航", keywords="library bendi moxingku"),
+            CommandItem("tab_bm", "切换到性能测速", lambda: self.tabs.select("benchmark"), category="导航", keywords="benchmark cesu"),
+            CommandItem("log", "显示/隐藏底部日志面板", self.vsplit.toggle_collapsed, category="视图", keywords="log console rizhi"),
+        ]
+        self._palette_sig: tuple[tuple[str, ...], str] | None = None
         self.palette = CommandPalette(
             "##cmd_pal",
-            commands=[
-                CommandItem("run", "运行当前模型推理", self.playground.trigger_run, category="游乐场", shortcut="Ctrl+Enter"),
-                CommandItem("ai_ui", "打开 AI 定制 UI 窗口", self._open_ai_codegen, category="AI 定制"),
-                CommandItem("copy_p", "复制当前模型 AI 提示词", self.playground.copy_prompt_shortcut, category="AI 定制", shortcut="Ctrl+Shift+C"),
-                CommandItem("copy_cfg", "复制当前界面所有控件参数 (JSON)", self.playground.copy_widget_settings, category="调试"),
-                CommandItem("exp_cfg", "导出当前模型参数设置到 JSON 文件", self.playground.export_settings_to_file, category="预设"),
-                CommandItem("imp_cfg", "从 JSON 文件导入模型参数设置", self.playground.import_settings_from_file, category="预设"),
-                CommandItem("rst_cfg", "恢复当前模型默认参数设置", self.playground.reset_default_settings, category="预设"),
-                CommandItem("tab_pg", "切换到模型游乐场", lambda: self.tabs.select("playground"), category="导航"),
-                CommandItem("tab_hub", "切换到模型探索 (Hugging Face)", lambda: self.tabs.select("hub"), category="导航"),
-                CommandItem("tab_lib", "切换到本地模型库", lambda: self.tabs.select("library"), category="导航"),
-                CommandItem("tab_bm", "切换到性能测速", lambda: self.tabs.select("benchmark"), category="导航"),
-                CommandItem("log", "显示/隐藏底部日志面板", self.vsplit.toggle_collapsed, category="视图"),
-            ],
+            commands=self._base_commands,
+            ctrl_k_shortcut=True,
+            pinyin_search=True,
+            width=660.0,
+            max_height=440.0,
         )
+
+    def _sync_palette_commands(self) -> None:
+        models = [m for m in get_registry().list_models() if m.exists or m.is_pipeline]
+        cur_key = self.playground.entry.key if self.playground.entry is not None else ""
+        sig = (tuple(m.key for m in models), cur_key)
+        if sig == self._palette_sig:
+            return
+        self._palette_sig = sig
+
+        model_cmds: list[CommandItem] = []
+        for m in models:
+            is_cur = m.key == cur_key
+            cat = "管线" if m.is_pipeline else f"模型 · {_task_zh_label(m.task)}"
+            badge = "当前" if is_cur else ("专属UI" if m.has_custom_ui else "自动UI")
+            title = f"★ {m.name}" if is_cur else m.name
+            kw = " ".join(
+                part
+                for part in (
+                    m.key,
+                    m.name,
+                    m.task,
+                    _task_zh_label(m.task),
+                    " ".join(m.tags),
+                    m.description[:80] if m.description else "",
+                )
+                if part
+            )
+            model_cmds.append(
+                CommandItem(
+                    id=f"model:{m.key}",
+                    title=title,
+                    action=lambda entry=m: self.open_model_in_playground(entry),
+                    category=cat,
+                    shortcut=badge,
+                    keywords=kw,
+                )
+            )
+        self.palette.commands = model_cmds + self._base_commands
+
+    def open_command_palette(self) -> None:
+        self._sync_palette_commands()
+        self.palette.open()
 
     def _short_model_badge(self) -> str:
         if self.playground.entry is None:
@@ -250,7 +324,9 @@ class AIOnnxStudioApp(DesktopApp):
         io = imgui.get_io()
         if not io.key_ctrl:
             return
-        if imgui.is_key_pressed(imgui.Key.enter) and self.tabs.active_key == "playground":
+        if imgui.is_key_pressed(imgui.Key.k, False) and not imgui.is_popup_open(self.palette.id):
+            self.open_command_palette()
+        elif imgui.is_key_pressed(imgui.Key.enter) and self.tabs.active_key == "playground":
             self.playground.trigger_run()
         elif io.key_shift and imgui.is_key_pressed(imgui.Key.c) and self.tabs.active_key == "playground":
             self.playground.copy_prompt_shortcut()
@@ -267,6 +343,7 @@ class AIOnnxStudioApp(DesktopApp):
     def render_modals(self) -> None:
         self.playground.render_modals()
         self.shortcuts.render()
+        self._sync_palette_commands()
         self.palette.render()
 
     def on_before_exit(self) -> None:

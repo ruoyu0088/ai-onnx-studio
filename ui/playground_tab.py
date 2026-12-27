@@ -547,6 +547,12 @@ class PlaygroundTab:
                         imgui.set_item_default_focus()
                 imgui.end_combo()
 
+            imgui.same_line()
+            if imgui.button("搜模型 (Ctrl+K)###quick_model_search"):
+                self.app.open_command_palette()
+            if imgui.is_item_hovered():
+                tooltip("打开全局命令面板（Ctrl+K）：支持中文模糊搜索、拼音全拼/首字母快速切换模型与命令")
+
             if self.entry is not None:
                 imgui.same_line()
                 StatusBadge(

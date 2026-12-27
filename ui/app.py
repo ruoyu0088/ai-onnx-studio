@@ -32,25 +32,86 @@ from .playground_tab import PlaygroundTab
 
 
 _TASK_ZH_LABELS: dict[str, str] = {
-    "ocr": "文字识别 (OCR)",
+    "ocr": "OCR",
     "text-to-speech": "语音合成",
     "automatic-speech-recognition": "语音识别",
     "asr": "语音识别",
     "speaker-diarization": "说话人分离",
-    "speaker-diarization-asr": "会议分离识别",
+    "speaker-diarization-asr": "会议识别",
     "speaker-embedding": "声纹提取",
     "object-detection": "目标检测",
     "face-detection": "人脸检测",
     "object-tracking": "目标跟踪",
-    "image-to-image": "图像修复/超分",
+    "image-to-image": "图像修复",
     "face-restoration": "人脸修复",
-    "image-to-svg": "图像转矢量",
-    "image-segmentation": "抠图/分割",
+    "image-to-svg": "转矢量",
+    "image-to-text": "图像理解",
+    "image-segmentation": "抠图",
     "image-classification": "图像分类",
     "depth-estimation": "深度估计",
     "feature-extraction": "文本向量",
     "watermark-removal": "去水印",
 }
+
+# Concise bilingual (Chinese + English) command titles for Ctrl+K & external launchers (e.g. KeyDeck)
+_SHORT_MODEL_TITLES: dict[str, str] = {
+    "paddleocr_v5_mobile": "极速文字识别 · PaddleOCR v5 Mobile",
+    "paddleocr_v5_server": "高精度文字识别 · PaddleOCR v5 Server",
+    "matcha_zh_baker": "中文朗读 · Matcha-TTS",
+    "supertonic_3_tts": "英日多语朗读 · Supertonic-3",
+    "voicevox_jp": "日语标准配音 · VOICEVOX",
+    "style_bert_vits2_jp": "日语情感配音 · Style-Bert-VITS2",
+    "f5_tts_onnx": "高自然声音克隆 · F5-TTS",
+    "zipvoice_zh_en": "极速声音克隆 · ZipVoice",
+    "kokoro_v1_1": "多音色朗读 · Kokoro v1.1",
+    "chatterbox_multilingual": "多语情感克隆 · Chatterbox",
+    "indextts_2_5": "工业声音克隆 · IndexTTS",
+    "whisper_turbo": "高精度语音识别 · Whisper Turbo",
+    "whisper_small": "轻量语音识别 · Whisper Small",
+    "sensevoice_small": "极速中日语识别 · SenseVoice",
+    "paraformer_asr": "中文离线识别 · Paraformer",
+    "meeting_diarization_asr": "会议分离识别 · Meeting ASR",
+    "pyannote_seg_3": "说话人切分 · Pyannote 3.0",
+    "speaker_campplus": "中文声纹提取 · CAM++",
+    "speaker_titanet": "多语声纹提取 · TitaNet",
+    "florence2_base_ft": "看图找物/描述 · Florence-2",
+    "yunet": "人脸检测 · YuNet",
+    "vittrack": "视频目标跟踪 · ViTTrack",
+    "detr_resnet50": "通用目标检测 · DETR",
+    "rmbg_1_4": "智能抠图 · RMBG-1.4",
+    "lama_inpaint": "去水印/修复 · LaMa",
+    "multi_image_watermark_remove": "多图去平铺水印 · DeWatermark",
+    "gfpgan_v1_4": "模糊人脸修复 · GFPGAN",
+    "swin2sr_realworld_x4": "画质修复 4x · Swin2SR",
+    "swin2sr_classical_x2": "高清锐化 2x · Swin2SR",
+    "realesrgan_x4": "照片超分 4x · Real-ESRGAN",
+    "image_to_svg_pipeline": "抠图转矢量 · VTracer SVG",
+    "starvector_1b_svg": "AI 图像转矢量 · StarVector",
+    "omnisvg_4b_svg": "AI 图像转矢量 · OmniSVG",
+    "unlimited_svg": "AI 图像转矢量 · Unlimited-SVG",
+    "mobilenetv4_small": "图像分类 · MobileNetV4",
+    "depth_anything_v2_small": "单目深度估计 · Depth Anything",
+    "bge_small_zh": "中文文本向量 · BGE-Small",
+}
+
+# Internal companion sub-graph keys (not standalone user-facing models) to hide from CommandPalette
+_HIDDEN_SUBGRAPH_KEYS: set[str] = {
+    "embed",
+    "image",
+    "encoder_int8",
+    "small_decoder_int8",
+    "turbo_decoder_int8",
+    "f5_decode",
+    "f5_preprocess",
+    "vocos_24khz",
+}
+
+
+def _short_command_title(entry: ModelEntry) -> str:
+    if entry.key in _SHORT_MODEL_TITLES:
+        return _SHORT_MODEL_TITLES[entry.key]
+    name = (entry.name or entry.key).strip()
+    return (name[:32] + "…") if len(name) > 34 else name
 
 
 def _task_zh_label(task: str) -> str:
@@ -192,18 +253,18 @@ class AIOnnxStudioApp(DesktopApp):
         )
 
         self._base_commands: list[CommandItem] = [
-            CommandItem("run", "运行当前模型推理", self.playground.trigger_run, category="游乐场", shortcut="Ctrl+Enter", keywords="run infer tuili yunxing"),
-            CommandItem("ai_ui", "打开 AI 定制 UI 窗口", self._open_ai_codegen, category="AI 定制", keywords="ai custom ui dingzhi"),
-            CommandItem("copy_p", "复制当前模型 AI 提示词", self.playground.copy_prompt_shortcut, category="AI 定制", shortcut="Ctrl+Shift+C", keywords="prompt tishici"),
-            CommandItem("copy_cfg", "复制当前界面所有控件参数 (JSON)", self.playground.copy_widget_settings, category="调试", keywords="copy config json canshu"),
-            CommandItem("exp_cfg", "导出当前模型参数设置到 JSON 文件", self.playground.export_settings_to_file, category="预设", keywords="export preset daochu"),
-            CommandItem("imp_cfg", "从 JSON 文件导入模型参数设置", self.playground.import_settings_from_file, category="预设", keywords="import preset daoru"),
-            CommandItem("rst_cfg", "恢复当前模型默认参数设置", self.playground.reset_default_settings, category="预设", keywords="reset default huifu"),
-            CommandItem("tab_pg", "切换到模型游乐场", lambda: self.tabs.select("playground"), category="导航", keywords="playground youlechang"),
-            CommandItem("tab_hub", "切换到模型探索 (Hugging Face)", lambda: self.tabs.select("hub"), category="导航", keywords="hub download xiazai hf"),
-            CommandItem("tab_lib", "切换到本地模型库", lambda: self.tabs.select("library"), category="导航", keywords="library bendi moxingku"),
-            CommandItem("tab_bm", "切换到性能测速", lambda: self.tabs.select("benchmark"), category="导航", keywords="benchmark cesu"),
-            CommandItem("log", "显示/隐藏底部日志面板", self.vsplit.toggle_collapsed, category="视图", keywords="log console rizhi"),
+            CommandItem("run", "运行推理 · Run Inference", self.playground.trigger_run, category="操作", shortcut="Ctrl+Enter", keywords="run infer tuili yunxing zhixing"),
+            CommandItem("ai_ui", "AI 定制界面 · AI Custom UI", self._open_ai_codegen, category="AI", keywords="ai custom ui dingzhi jiemian"),
+            CommandItem("copy_p", "复制提示词 · Copy AI Prompt", self.playground.copy_prompt_shortcut, category="AI", shortcut="Ctrl+Shift+C", keywords="prompt tishici fuzhi"),
+            CommandItem("copy_cfg", "复制参数 · Copy Params JSON", self.playground.copy_widget_settings, category="预设", keywords="copy config json canshu fuzhi"),
+            CommandItem("exp_cfg", "导出预设 · Export Preset", self.playground.export_settings_to_file, category="预设", keywords="export preset daochu yushe"),
+            CommandItem("imp_cfg", "导入预设 · Import Preset", self.playground.import_settings_from_file, category="预设", keywords="import preset daoru yushe"),
+            CommandItem("rst_cfg", "恢复默认 · Reset Defaults", self.playground.reset_default_settings, category="预设", keywords="reset default huifu moren"),
+            CommandItem("tab_pg", "模型游乐场 · Playground", lambda: self.tabs.select("playground"), category="导航", keywords="playground youlechang"),
+            CommandItem("tab_hub", "模型下载 · Model Hub", lambda: self.tabs.select("hub"), category="导航", keywords="hub download xiazai hf"),
+            CommandItem("tab_lib", "本地模型库 · Model Library", lambda: self.tabs.select("library"), category="导航", keywords="library bendi moxingku"),
+            CommandItem("tab_bm", "性能测速 · Benchmark", lambda: self.tabs.select("benchmark"), category="导航", keywords="benchmark cesu xingneng"),
+            CommandItem("log", "运行日志 · Toggle Console", self.vsplit.toggle_collapsed, category="视图", keywords="log console rizhi"),
         ]
         self._palette_sig: tuple[tuple[str, ...], str] | None = None
         self.palette = CommandPalette(
@@ -225,7 +286,11 @@ class AIOnnxStudioApp(DesktopApp):
         )
 
     def _sync_palette_commands(self, *, sync_bus: bool = True) -> None:
-        models = [m for m in get_registry().list_models() if m.exists or m.is_pipeline]
+        models = [
+            m
+            for m in get_registry().list_models()
+            if (m.exists or m.is_pipeline) and m.key not in _HIDDEN_SUBGRAPH_KEYS
+        ]
         cur_key = self.playground.entry.key if self.playground.entry is not None else ""
         sig = (tuple(m.key for m in models), cur_key)
         if sig == self._palette_sig:
@@ -235,13 +300,15 @@ class AIOnnxStudioApp(DesktopApp):
         model_cmds: list[CommandItem] = []
         for m in models:
             is_cur = m.key == cur_key
-            cat = "管线" if m.is_pipeline else f"模型 · {_task_zh_label(m.task)}"
+            cat = "管线" if m.is_pipeline else _task_zh_label(m.task)
             badge = "当前" if is_cur else ("专属UI" if m.has_custom_ui else "自动UI")
-            title = f"★ {m.name}" if is_cur else m.name
+            short_title = _short_command_title(m)
+            title = f"★ {short_title}" if is_cur else short_title
             kw = " ".join(
                 part
                 for part in (
                     m.key,
+                    short_title,
                     m.name,
                     m.task,
                     _task_zh_label(m.task),

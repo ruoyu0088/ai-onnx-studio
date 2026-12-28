@@ -18,8 +18,10 @@ from imgui_bundle import imgui
 from imgui_kit import (
     AudioWaveformWidget,
     DataGrid,
+    ImageCompareView,
     ImagePreview,
     SvgViewer,
+    copy_image_to_clipboard,
     copy_text,
     current_dialogs,
     current_fonts,
@@ -111,17 +113,25 @@ def _checkerboard_blend(rgba: np.ndarray, tile: int = 12) -> np.ndarray:
 
 
 class ImageOutput(OutputWidget):
-    """Displays a single image or a (before, after) comparison pair with Save PNG."""
+    """Displays a single image or a (before, after) comparison pair backed by ``imgui_kit.ImageCompareView``.
+
+    Supports resolution-independent synchronized Side-by-Side zoom/pan, Split Swipe,
+    Popout Modal, Copy to Clipboard, and Save PNG.
+    """
 
     def __init__(self, key: str, label: str = "图像输出", *, height: float = 420.0) -> None:
         super().__init__(key, label)
         self.height = height
         self._rgba_primary: np.ndarray | None = None
         self._rgba_before: np.ndarray | None = None
-        self._view_mode = 0  # 0=结果, 1=并排对比, 2=卷帘对比
-        self._wipe = SteppedSlider(f"wipe_{key}", "卷帘位置", min_val=0.0, max_val=1.0, default=0.5, step=0.05)
-        self._prev = InteractiveImageCanvas(f"##img_out_{key}", title=f"大图查看 - {self.label}", placeholder="运行推理后显示图像输出")
-        self._prev_before = InteractiveImageCanvas(f"##img_out_b_{key}", title=f"原图大图 - {self.label}", placeholder="原图")
+        self._compare = ImageCompareView(
+            f"##img_out_{key}",
+            title=f"大图查看 - {self.label}",
+            placeholder="运行推理后显示图像输出",
+            height=height,
+            show_save_btn=True,
+            show_copy_btn=True,
+        )
 
     def set_data(self, data: Any) -> None:
         if data is None:
@@ -130,46 +140,20 @@ class ImageOutput(OutputWidget):
         if isinstance(data, tuple) and len(data) == 2:
             self._rgba_before = _to_rgba(data[0])
             self._rgba_primary = _to_rgba(data[1])
-            self._prev_before.set_array(self._rgba_before)
-            self._view_mode = 1
+            self._compare.set_images(self._rgba_primary, self._rgba_before)
+            if hasattr(self._compare, "_mode"):
+                self._compare._mode = 1
         else:
             self._rgba_before = None
             self._rgba_primary = _to_rgba(data)
-            self._view_mode = 0
-        self._refresh_texture()
+            self._compare.set_images(self._rgba_primary, None)
         self._has_data = True
-
-    def _refresh_texture(self) -> None:
-        if self._rgba_primary is None:
-            self._prev.clear()
-            return
-        if self._rgba_before is not None and self._view_mode == 2:
-            a = self._rgba_before
-            b = self._rgba_primary
-            if a.shape[:2] != b.shape[:2]:
-                a = cv2.resize(a, (b.shape[1], b.shape[0]), interpolation=cv2.INTER_LINEAR)
-            split_x = int(round(float(self._wipe.get_value()) * b.shape[1]))
-            comp = b.copy()
-            comp[:, :split_x] = a[:, :split_x]
-            if 0 < split_x < b.shape[1]:
-                comp[:, max(0, split_x - 1) : min(b.shape[1], split_x + 1), :3] = 255
-            self._prev.set_array(comp)
-        else:
-            self._prev.set_array(self._rgba_primary)
 
     def clear(self) -> None:
         super().clear()
         self._rgba_primary = None
         self._rgba_before = None
-        self._prev.clear()
-        self._prev_before.clear()
-
-    def _save_png(self, path: str) -> None:
-        if not path or self._rgba_primary is None:
-            return
-        if not path.lower().endswith(".png"):
-            path += ".png"
-        save_rgba_png(path, self._rgba_primary)
+        self._compare.clear()
 
     def render(self) -> None:
         imgui.push_id(f"img_out_{self.key}")
@@ -178,39 +162,16 @@ class ImageOutput(OutputWidget):
         if self._rgba_primary is not None:
             h, w = self._rgba_primary.shape[:2]
             imgui.same_line()
-            imgui.text_colored(th.text_muted, f"({w}×{h})")
             if self._rgba_before is not None:
-                imgui.same_line()
-                for idx, name in enumerate(("结果", "并排对比", "卷帘对比")):
-                    if idx > 0:
-                        imgui.same_line()
-                    if imgui.radio_button(name, self._view_mode == idx):
-                        self._view_mode = idx
-                        self._refresh_texture()
-            imgui.same_line()
-            if imgui.small_button("保存 PNG"):
-                dialogs = current_dialogs()
-                if dialogs is not None:
-                    dialogs.save_file("保存输出图片", filters=["PNG", "*.png"], callback=self._save_png)
-
-        if self._rgba_before is not None and self._view_mode == 1:
-            half_w = max(80.0, (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) * 0.5)
-            self._prev.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
-            self._prev_before.render_canvas(width=half_w, height=self.height, allow_left_pan=True)
-            imgui.same_line()
-            self._prev.render_canvas(width=half_w, height=self.height, allow_left_pan=True)
-        else:
-            if self._rgba_before is not None and self._view_mode == 2:
-                if self._wipe.render():
-                    self._refresh_texture()
-            self._prev.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
-            self._prev.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
-        self._prev.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
+                bh, bw = self._rgba_before.shape[:2]
+                imgui.text_colored(th.text_muted, f"(原图 {bw}×{bh} → 结果 {w}×{h})")
+            else:
+                imgui.text_colored(th.text_muted, f"({w}×{h})")
+        self._compare.render(height=self.height)
         imgui.pop_id()
 
     def dispose(self) -> None:
-        self._prev.destroy()
-        self._prev_before.destroy()
+        self._compare.destroy()
 
 
 class DetectionOverlay(OutputWidget):
@@ -332,7 +293,7 @@ class DetectionOverlay(OutputWidget):
                 dialogs = current_dialogs()
                 if dialogs is not None:
                     dialogs.save_file("保存检测结果", filters=["PNG", "*.png"], callback=self._save_png)
-        self._prev.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+        self._prev.render_toolbar(show_copy_btn=True, hint_text="滚轮缩放 / 拖动平移")
         self._prev.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
         self._prev.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
         imgui.pop_id()
@@ -443,7 +404,7 @@ class MaskOverlay(OutputWidget):
             if self._mode == 0 and self._rgb is not None:
                 if self._opacity.render():
                     self._rebuild_preview()
-        self._prev.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+        self._prev.render_toolbar(show_copy_btn=True, hint_text="滚轮缩放 / 拖动平移")
         self._prev.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
         self._prev.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
         imgui.pop_id()
@@ -544,6 +505,9 @@ class SvgOutput(OutputWidget):
 
     def render(self) -> None:
         self._viewer.render(height=self.height)
+        if self._viewer._rgba_raw is not None:
+            if imgui.small_button(f"复制渲染图到剪贴板##svg_copy_img_{self.key}"):
+                copy_image_to_clipboard(self._viewer._rgba_raw)
 
 
 class SubtitleOutput(OutputWidget):
@@ -1061,7 +1025,7 @@ class VideoOutput(OutputWidget):
                     if dialogs is not None:
                         dialogs.save_file("保存当前帧", filters=["PNG", "*.png"], callback=self._save_current_png)
 
-            self._canvas.render_toolbar(hint_text="滚轮缩放 / 拖动平移")
+            self._canvas.render_toolbar(show_copy_btn=True, hint_text="滚轮缩放 / 拖动平移")
             self._canvas.render_canvas(width=0.0, height=self.height, allow_left_pan=True)
             self._canvas.render_popout_modal(allow_left_pan=True, hint_text="滚轮缩放 | 左/右键拖动平移")
 

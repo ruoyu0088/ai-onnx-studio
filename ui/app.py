@@ -260,18 +260,18 @@ class AIOnnxStudioApp(DesktopApp):
         )
 
         self._base_commands: list[CommandItem] = [
-            CommandItem("run", "运行推理 · Run Inference", self.playground.trigger_run, category="操作", shortcut="Ctrl+Enter", keywords="run infer tuili yunxing zhixing"),
-            CommandItem("ai_ui", "AI 定制界面 · AI Custom UI", self._open_ai_codegen, category="AI", keywords="ai custom ui dingzhi jiemian"),
-            CommandItem("copy_p", "复制提示词 · Copy AI Prompt", self.playground.copy_prompt_shortcut, category="AI", shortcut="Ctrl+Shift+C", keywords="prompt tishici fuzhi"),
-            CommandItem("copy_cfg", "复制参数 · Copy Params JSON", self.playground.copy_widget_settings, category="预设", keywords="copy config json canshu fuzhi"),
-            CommandItem("exp_cfg", "导出预设 · Export Preset", self.playground.export_settings_to_file, category="预设", keywords="export preset daochu yushe"),
-            CommandItem("imp_cfg", "导入预设 · Import Preset", self.playground.import_settings_from_file, category="预设", keywords="import preset daoru yushe"),
-            CommandItem("rst_cfg", "恢复默认 · Reset Defaults", self.playground.reset_default_settings, category="预设", keywords="reset default huifu moren"),
-            CommandItem("tab_pg", "模型游乐场 · Playground", lambda: self.tabs.select("playground"), category="导航", keywords="playground youlechang"),
-            CommandItem("tab_hub", "模型下载 · Model Hub", lambda: self.tabs.select("hub"), category="导航", keywords="hub download xiazai hf"),
-            CommandItem("tab_lib", "本地模型库 · Model Library", lambda: self.tabs.select("library"), category="导航", keywords="library bendi moxingku"),
-            CommandItem("tab_bm", "性能测速 · Benchmark", lambda: self.tabs.select("benchmark"), category="导航", keywords="benchmark cesu xingneng"),
-            CommandItem("log", "运行日志 · Toggle Console", self.vsplit.toggle_collapsed, category="视图", keywords="log console rizhi"),
+            CommandItem("run", "运行推理 · Run Inference", self.playground.trigger_run, category="操作", shortcut="Ctrl+Enter", keywords="run infer tuili yunxing zhixing", accepts_args=False),
+            CommandItem("ai_ui", "AI 定制界面 · AI Custom UI", self._open_ai_codegen, category="AI", keywords="ai custom ui dingzhi jiemian", accepts_args=False),
+            CommandItem("copy_p", "复制提示词 · Copy AI Prompt", self.playground.copy_prompt_shortcut, category="AI", shortcut="Ctrl+Shift+C", keywords="prompt tishici fuzhi", accepts_args=False),
+            CommandItem("copy_cfg", "复制参数 · Copy Params JSON", self.playground.copy_widget_settings, category="预设", keywords="copy config json canshu fuzhi", accepts_args=False),
+            CommandItem("exp_cfg", "导出预设 · Export Preset", self.playground.export_settings_to_file, category="预设", keywords="export preset daochu yushe", accepts_args=False),
+            CommandItem("imp_cfg", "导入预设 · Import Preset", self.playground.import_settings_from_file, category="预设", keywords="import preset daoru yushe", accepts_args=False),
+            CommandItem("rst_cfg", "恢复默认 · Reset Defaults", self.playground.reset_default_settings, category="预设", keywords="reset default huifu moren", accepts_args=False),
+            CommandItem("tab_pg", "模型游乐场 · Playground", lambda: self.tabs.select("playground"), category="导航", keywords="playground youlechang", accepts_args=False),
+            CommandItem("tab_hub", "模型下载 · Model Hub", lambda: self.tabs.select("hub"), category="导航", keywords="hub download xiazai hf", accepts_args=False),
+            CommandItem("tab_lib", "本地模型库 · Model Library", lambda: self.tabs.select("library"), category="导航", keywords="library bendi moxingku", accepts_args=False),
+            CommandItem("tab_bm", "性能测速 · Benchmark", lambda: self.tabs.select("benchmark"), category="导航", keywords="benchmark cesu xingneng", accepts_args=False),
+            CommandItem("log", "运行日志 · Toggle Console", self.vsplit.toggle_collapsed, category="视图", keywords="log console rizhi", accepts_args=False),
         ]
         self._palette_sig: tuple[tuple[str, ...], str] | None = None
         self.palette = CommandPalette(
@@ -335,6 +335,8 @@ class AIOnnxStudioApp(DesktopApp):
                     keywords=kw,
                     expose_external=True,
                     accepts_args=True,
+                    args_source="clipboard",
+                    allow_custom_args=True,
                     args_hint=_args_hint_for_task(m.task),
                 )
             )
@@ -400,7 +402,8 @@ class AIOnnxStudioApp(DesktopApp):
 
     def on_post_init(self) -> None:
         self.log(f"AI ONNX Studio 启动完成 | 可用 Provider: {self._rt.available_providers}", "ok")
-        self._sync_palette_commands(sync_bus=True)
+        self._sync_palette_commands(sync_bus=False)
+        self.sync_external_commands()
         if self.dispatch_pending_external_command():
             return
         models = get_registry().list_models()
